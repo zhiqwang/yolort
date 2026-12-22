@@ -1,5 +1,10 @@
 # Copyright (c) 2021, yolort team. All rights reserved.
 
+from functools import partial
+from http.server import HTTPServer, SimpleHTTPRequestHandler
+from pathlib import Path
+from threading import Thread
+
 import numpy as np
 import pytest
 import torch
@@ -92,8 +97,18 @@ def test_read_image_to_tensor():
 
 
 def test_get_image_from_url():
-    url = "https://huggingface.co/spaces/zhiqwang/assets/resolve/main/zidane.jpg"
-    img = get_image_from_url(url)
+    # Exercise the HTTP request and decoding without depending on a public host.
+    assets = Path(__file__).parent / "assets"
+    handler = partial(SimpleHTTPRequestHandler, directory=str(assets))
+    with HTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
+        thread.start()
+        try:
+            img = get_image_from_url(f"http://127.0.0.1:{server.server_port}/zidane.jpg")
+        finally:
+            server.shutdown()
+            thread.join()
+
     assert isinstance(img, np.ndarray)
     assert tuple(img.shape) == (720, 1280, 3)
 

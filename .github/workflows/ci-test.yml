@@ -40,7 +40,8 @@ jobs:
           OMP_NUM_THREADS: "2"
         run: |
           python -m pytest -q test/test_checkpoint.py test/test_models_transform.py \
-            test/test_models_utils.py test/test_export_batches.py test/test_trt_export.py test/test_trainer.py
+            test/test_models_utils.py test/test_export_batches.py test/test_trt_export.py test/test_trainer.py \
+            test/test_utils.py::test_get_image_from_url
 
   Unittest:
     runs-on: ${{ matrix.image }}
