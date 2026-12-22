@@ -5,7 +5,8 @@ import copy
 import io
 import itertools
 import logging
-from pathlib import PosixPath
+from pathlib import Path
+from typing import List, Optional, Union
 
 import numpy as np
 from tabulate import tabulate
@@ -15,17 +16,12 @@ from yolort.utils import is_module_available, requires_module
 if is_module_available("pycocotools"):
     from pycocotools.coco import COCO
     from pycocotools.cocoeval import COCOeval
-if is_module_available("torchmetrics"):
-    from torchmetrics import Metric
-
-from typing import Any, Callable, List, Optional, Union
 
 from ._helper import create_small_table
 from .distributed import all_gather
 
 
-@requires_module("pycocotools", "torchmetrics")
-class COCOEvaluator(Metric):
+class COCOEvaluator:
     """
     Evaluate AP for instance detection using COCO's metrics that works in distributed mode.
     See http://cocodataset.org/#detection-eval and
@@ -34,34 +30,25 @@ class COCOEvaluator(Metric):
     the metric cannot be computed (e.g. due to no predictions made).
     """
 
+    @requires_module("pycocotools")
     def __init__(
         self,
-        coco_gt: Union[str, PosixPath, COCO],
+        coco_gt: Union[str, Path, "COCO"],
         iou_type: str = "bbox",
         eval_type: str = "yolov5",
         compute_on_step: bool = True,
-        dist_sync_on_step: bool = False,
-        process_group: Optional[Any] = None,
-        dist_sync_fn: Callable = None,
     ):
         """
         Args:
-            coco_gt (Union[str, PosixPath, COCO]): a json file in COCO's format or a COCO api
-                - str: a json file in COCO's result format.
-                - PosixPath: a json file in COCO's result format, and is wrapped with Path.
-                - COCO: COCO api
+            coco_gt (Union[str, Path, COCO]): COCO annotation file or COCO API object.
             iou_type (str): iou type to compute.
-            eval_type (str): The categories predicted by yolov5 are continuous [1-80], which is
-                different from torchvision's discrete 91 categories. Default: yolov5.
+            eval_type (str): YOLOv5 uses contiguous labels starting at zero.
+                Torchvision uses COCO category IDs. Default: yolov5.
+            compute_on_step (bool): Return batch metrics when calling the evaluator directly.
         """
-        super().__init__(
-            compute_on_step=compute_on_step,
-            dist_sync_on_step=dist_sync_on_step,
-            process_group=process_group,
-            dist_sync_fn=dist_sync_fn,
-        )
+        self.compute_on_step = compute_on_step
         self._logger = logging.getLogger(__name__)
-        if isinstance(coco_gt, str) or isinstance(coco_gt, PosixPath):
+        if isinstance(coco_gt, (str, Path)):
             with contextlib.redirect_stdout(io.StringIO()):
                 coco_gt = COCO(coco_gt)
         elif isinstance(coco_gt, COCO):
@@ -78,10 +65,19 @@ class COCOEvaluator(Metric):
             raise NotImplementedError(f"Currently not supports eval type {eval_type}")
 
         self.iou_type = iou_type
-        self.coco_eval = COCOeval(coco_gt, iouType=iou_type)
+        self.reset()
 
+    def reset(self):
+        """Start a new evaluation without carrying over previous images."""
+        self.coco_eval = COCOeval(self.coco_gt, iouType=self.iou_type)
         self.img_ids = []
         self.eval_imgs = []
+
+    def __call__(self, preds, targets):
+        self.update(preds, targets)
+        if self.compute_on_step:
+            self.coco_eval.evalImgs = list(self.eval_imgs[-1].flatten())
+            return self._summarize()
 
     def update(self, preds, targets):
         records = {target["image_id"].item(): prediction for target, prediction in zip(targets, preds)}
@@ -103,21 +99,16 @@ class COCOEvaluator(Metric):
         self.eval_imgs.append(eval_imgs)
 
     def compute(self):
-        # suppress pycocotools prints
+        if not self.eval_imgs:
+            raise ValueError("Call update() with predictions before computing COCO metrics")
+        create_common_coco_eval(self.coco_eval, self.img_ids, np.concatenate(self.eval_imgs, 2))
+        return self._summarize()
+
+    def _summarize(self):
         with contextlib.redirect_stdout(io.StringIO()):
-            # Synchronize between processes
-            coco_eval = self.coco_eval
-            img_ids = self.img_ids
-            eval_imgs = np.concatenate(self.eval_imgs, 2)
-            create_common_coco_eval(coco_eval, img_ids, eval_imgs)
-
-            # Accumulate
-            coco_eval.accumulate()
-            # Summarize
-            coco_eval.summarize()
-
-        results = self.derive_coco_results()
-        return results
+            self.coco_eval.accumulate()
+            self.coco_eval.summarize()
+        return self.derive_coco_results()
 
     def derive_coco_results(self, class_names: Optional[List[str]] = None):
         """
