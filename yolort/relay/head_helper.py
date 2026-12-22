@@ -1,10 +1,53 @@
 # Copyright (c) 2022, yolort team. All rights reserved.
 
-import random
-
 import torch
 from torch import nn, Tensor
+from torchvision.ops import nms
 from yolort.models.box_head import _decode_pred_logits
+
+from .logits_decoder import LogitsDecoder
+
+
+class BatchedYOLO(nn.Module):
+    """Export a single NCHW input with class-aware NMS and padded per-image results."""
+
+    def __init__(self, model):
+        super().__init__()
+        self.backbone = model.backbone
+        self.head = model.head
+        self.anchor_generator = model.anchor_generator
+        self.decoder = LogitsDecoder(model.anchor_generator.strides)
+        self.limit = model.post_process.detections_per_img
+        self.iou_thresh = model.post_process.nms_thresh
+        self.score_thresh = model.post_process.score_thresh
+        self.train(model.training)
+
+    def forward(self, images):
+        features = self.backbone(images)
+        grids, shifts = self.anchor_generator(features)
+        boxes, scores = self.decoder(self.head(features), grids, shifts)
+        # ONNX NMS returns [image, class, anchor] triples. Its limit applies
+        # per class, so rank the survivors once more across classes per image.
+        selected = NonMaxSupressionOp.apply(
+            boxes,
+            scores.transpose(1, 2),
+            torch.tensor([self.limit], device=images.device),
+            scores.new_tensor([self.iou_thresh]),
+            scores.new_tensor([self.score_thresh]),
+        )
+        batch, labels, anchors = selected.unbind(1)
+        row = batch * scores.shape[1] + anchors
+        selected_scores = scores.flatten()[row * scores.shape[2] + labels]
+        image_ids = torch.arange(images.shape[0], device=images.device)[:, None]
+        ranked = torch.where(image_ids == batch, selected_scores, torch.zeros_like(selected_scores))
+
+        # Index zero is a sentinel, also valid when the whole batch is empty.
+        padding = scores.new_zeros((images.shape[0], self.limit))
+        top_scores, idx = torch.cat((padding, ranked), 1).topk(self.limit, dim=1)
+        idx = torch.where(top_scores > 0, idx - self.limit + 1, torch.zeros_like(idx))
+        labels = torch.cat((labels.new_full((1,), -1), labels))
+        boxes = torch.cat((boxes.new_zeros((1, 4)), boxes.reshape(-1, 4)[row]))
+        return top_scores, labels[idx], boxes[idx]
 
 
 class FakeYOLO(nn.Module):
@@ -109,14 +152,15 @@ class NonMaxSupressionOp(torch.autograd.Function):
             Tensor(int64): selected indices from the boxes tensor. [num_selected_indices, 3],
                 the selected index format is [batch_index, class_index, box_index].
         """
-        batch = scores.shape[0]
-        num_det = random.randint(0, 100)
-        batches = torch.randint(0, batch, (num_det,)).sort()[0]
-        idxs = torch.arange(100, 100 + num_det)
-        zeros = torch.zeros((num_det,), dtype=torch.int64)
-        selected_indices = torch.cat([batches[None], zeros[None], idxs[None]], 0).T.contiguous()
-        selected_indices = selected_indices.to(torch.int64)
-        return selected_indices
+        # Eager reference only. symbolic() emits a single dynamic ONNX NMS.
+        selected = []
+        for b, image_scores in enumerate(scores):
+            for c, class_scores in enumerate(image_scores):
+                candidates = torch.where(class_scores > score_thresh)[0]
+                keep = nms(boxes[b, candidates], class_scores[candidates], iou_thresh.item())
+                ids = candidates[keep[: detections_per_class.item()]]
+                selected.append(torch.stack((torch.full_like(ids, b), torch.full_like(ids, c), ids), 1))
+        return torch.cat(selected)
 
     @staticmethod
     def symbolic(g, boxes, scores, detections_per_class, iou_thresh, score_thresh):

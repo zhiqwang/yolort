@@ -1,6 +1,5 @@
 # Copyright (c) 2022, yolort team. All rights reserved.
 
-import logging
 from io import BytesIO
 from typing import Optional, Tuple
 
@@ -10,15 +9,9 @@ import torch
 from torch import nn
 from yolort.models import YOLO, YOLOv5
 from yolort.relay import FakeYOLO
-from yolort.utils import is_module_available, requires_module
+from yolort.relay.head_helper import BatchedYOLO
+from yolort.relay.onnx_utils import simplify_onnx
 from yolort.v5 import load_yolov5_model
-
-if is_module_available("onnxsim"):
-    import onnxsim
-
-logging.basicConfig(level=logging.INFO)
-logging.getLogger("ORTHelper").setLevel(logging.INFO)
-logger = logging.getLogger("ORTHelper")
 
 
 def export_onnx(
@@ -27,7 +20,7 @@ def export_onnx(
     checkpoint_path: Optional[str] = None,
     model: Optional[nn.Module] = None,
     size: Tuple[int, int] = (640, 640),
-    size_divisible: int = 32,
+    size_divisible: Optional[int] = None,
     score_thresh: float = 0.25,
     nms_thresh: float = 0.45,
     version: str = "r6.0",
@@ -47,13 +40,13 @@ def export_onnx(
         model (nn.Module): The defined PyTorch module to be exported. Default: None
         size: (Tuple[int, int]): the minimum and maximum size of the image to be rescaled.
             Default: (640, 640)
-        size_divisible (int): Stride in the preprocessing. Default: 32
+        size_divisible (int, optional): Defaults to the checkpoint's largest stride.
         score_thresh (float): Score threshold used for postprocessing the detections.
             Default: 0.25
         nms_thresh (float): NMS threshold used for postprocessing the detections. Default: 0.45
         version (string): Upstream YOLOv5 version. Default: 'r6.0'
-        skip_preprocess (bool): Skip the preprocessing transformation when exporting the ONNX
-            models. Default: False
+        skip_preprocess (bool): Export a dynamic NCHW input. Scores and labels have
+            shape [batch, limit] and boxes [batch, limit, 4]. Padding has label -1.
         opset_version (int): Opset version for exporting ONNX models. Default: 11
         batch_size (int): Only used for models that include pre-processing, you need to specify
             the batch sizes and ensure that the number of input images is the same as the batches
@@ -95,7 +88,7 @@ class ONNXBuilder:
         model (nn.Module): The defined PyTorch module to be exported. Default: None
         size: (Tuple[int, int]): the minimum and maximum size of the image to be rescaled.
             Default: (640, 640)
-        size_divisible (int): Stride in the preprocessing. Default: 32
+        size_divisible (int, optional): Defaults to the checkpoint's largest stride.
         score_thresh (float): Score threshold used for postprocessing the detections.
             Default: 0.25
         nms_thresh (float): NMS threshold used for postprocessing the detections. Default: 0.45
@@ -113,7 +106,7 @@ class ONNXBuilder:
         checkpoint_path: Optional[str] = None,
         model: Optional[nn.Module] = None,
         size: Tuple[int, int] = (640, 640),
-        size_divisible: int = 32,
+        size_divisible: Optional[int] = None,
         score_thresh: float = 0.25,
         nms_thresh: float = 0.45,
         version: str = "r6.0",
@@ -136,6 +129,11 @@ class ONNXBuilder:
         # Define the module
         if model is None:
             model = self._build_model()
+        if self._skip_preprocess:
+            if isinstance(model, YOLOv5):
+                model = model.model
+            if isinstance(model, YOLO):
+                model = BatchedYOLO(model)
         self.model = model
 
         # For exporting ONNX model
@@ -192,9 +190,9 @@ class ONNXBuilder:
         if self._skip_preprocess:
             return {
                 "images": {0: "batch", 2: "height", 3: "width"},
-                "boxes": {0: "batch", 1: "num_objects"},
-                "labels": {0: "batch", 1: "num_objects"},
-                "scores": {0: "batch", 1: "num_objects"},
+                "boxes": {0: "batch"},
+                "labels": {0: "batch"},
+                "scores": {0: "batch"},
             }
         if self._batch_size == 1:
             return {
@@ -206,21 +204,18 @@ class ONNXBuilder:
 
         dynamic_axes = {}
         for i in range(self._batch_size):
-            dynamic_axes[f"image{i + 1}"] = {1: "height", 2: "width"}
-            dynamic_axes[f"box{i + 1}"] = {0: "num_objects"}
-            dynamic_axes[f"label{i + 1}"] = {0: "num_objects"}
-            dynamic_axes[f"score{i + 1}"] = {0: "num_objects"}
+            dynamic_axes[f"image{i + 1}"] = {1: f"height{i + 1}", 2: f"width{i + 1}"}
+            for name in ("box", "label", "score"):
+                dynamic_axes[f"{name}{i + 1}"] = {0: f"num_objects{i + 1}"}
         return dynamic_axes
 
     def _set_input_sample(self):
         if self._skip_preprocess:
-            return torch.rand(1, 3, 640, 640)
-        if self._batch_size == 1:
-            return [torch.rand(3, 640, 640)]
+            return torch.rand(1, 3, *self._size)
+        # The list is one positional argument. Passing it directly allows the
+        # exporter to append forward's optional targets=None to the images.
+        return ([torch.rand(3, *self._size) for _ in range(self._batch_size)],)
 
-        return [torch.rand(3, 640, 640)] * self._batch_size
-
-    @requires_module("onnxsim")
     @torch.no_grad()
     def to_onnx(self, onnx_path: str, simplify: bool, **kwargs):
         """
@@ -246,11 +241,7 @@ class ONNXBuilder:
             onnx_model = onnx.load(f)  # load onnx model
         onnx.checker.check_model(onnx_model)  # check onnx model
         if simplify:
-            try:
-                onnx_model, check = onnxsim.simplify(onnx_model)
-                assert check, "assert check failed, save origin onnx"
-            except Exception as e:
-                logger.info(f"Simplifier failure: {e}")
+            onnx_model = simplify_onnx(onnx_model)
         onnx.save(onnx_model, onnx_path)
 
 
@@ -297,7 +288,6 @@ class VanillaONNXBuilder:
     def _set_dynamic_axes(self, enable_dynamic):
         return {"images": {0: "batch"}, "outputs": {0: "batch"}} if enable_dynamic else None
 
-    @requires_module("onnxsim")
     @torch.no_grad()
     def to_onnx(self, onnx_path: str, simplify: bool, **kwargs):
         """
@@ -323,9 +313,5 @@ class VanillaONNXBuilder:
             onnx_model = onnx.load(f)  # load onnx model
         onnx.checker.check_model(onnx_model)  # check onnx model
         if simplify:
-            try:
-                onnx_model, check = onnxsim.simplify(onnx_model)
-                assert check, "assert check failed, save origin onnx"
-            except Exception as e:
-                logger.info(f"Simplifier failure: {e}")
+            onnx_model = simplify_onnx(onnx_model)
         onnx.save(onnx_model, onnx_path)

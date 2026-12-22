@@ -9,7 +9,7 @@ Usage:
 
 import argparse
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Tuple
 
 import torch
 
@@ -45,7 +45,7 @@ def get_parser():
     parser.add_argument(
         "--skip_preprocess",
         action="store_true",
-        help="Export the vanilla YOLO model.",
+        help="Accept a preprocessed NCHW batch with a dynamic batch size.",
     )
     parser.add_argument(
         "--score_thresh",
@@ -73,7 +73,7 @@ def get_parser():
         default=[640, 640],
         help="Image size for inferencing (default: 640, 640).",
     )
-    parser.add_argument("--size_divisible", type=int, default=32, help="Stride for pre-processing.")
+    parser.add_argument("--size_divisible", type=int, help="Padding stride (default: inferred from model).")
     parser.add_argument("--batch_size", default=1, type=int, help="Batch size for pre-processing.")
     parser.add_argument("--opset", default=11, type=int, help="Opset version for exporing ONNX models")
     parser.add_argument("--simplify", action="store_true", help="ONNX: simplify model.")
@@ -87,7 +87,7 @@ def export_onnxruntime(
     checkpoint_path: str,
     *,
     size: Tuple[int, int] = (640, 640),
-    size_divisible: int = 32,
+    size_divisible: Optional[int] = None,
     score_thresh: float = 0.25,
     nms_thresh: float = 0.45,
     version: str = "r6.0",
@@ -95,6 +95,7 @@ def export_onnxruntime(
     opset_version: int = 11,
     batch_size: int = 1,
     vanilla: bool = False,
+    simplify: bool = False,
 ):
     from yolort.runtime.ort_helper import export_onnx
 
@@ -110,6 +111,7 @@ def export_onnxruntime(
         opset_version=opset_version,
         batch_size=batch_size,
         vanilla=vanilla,
+        simplify=simplify,
     )
 
     return onnx_path
@@ -125,6 +127,7 @@ def export_tensorrt(
     input_sample: torch.Tensor = None,
     detections_per_img: int = 100,
     workspace: int = 12,
+    simplify: bool = False,
 ):
     from yolort.runtime.trt_helper import export_tensorrt_engine
 
@@ -138,6 +141,7 @@ def export_tensorrt(
         input_sample=input_sample,
         detections_per_img=detections_per_img,
         workspace=workspace,
+        simplify=simplify,
     )
 
     return engine_path
@@ -152,15 +156,25 @@ def cli_main():
 
     include = [x.lower() for x in args.include]
 
-    # Export
-    exported_paths = [""] * 2  # exported filenames
+    outputs = [checkpoint_path]
+    if "onnx" in include:
+        onnx_path = Path(args.onnx_path) if args.onnx_path else checkpoint_path.with_suffix(".onnx")
+        outputs.append(onnx_path)
+    if "engine" in include:
+        if "onnx" in include:
+            trt_graph_path = onnx_path.with_suffix(".trt.onnx")
+        else:
+            trt_graph_path = (
+                Path(args.onnx_path) if args.onnx_path else checkpoint_path.with_suffix(".trt.onnx")
+            )
+        engine_path = Path(args.trt_path) if args.trt_path else checkpoint_path.with_suffix(".engine")
+        outputs.extend([trt_graph_path, engine_path])
+    if len({path.resolve() for path in outputs}) != len(outputs):
+        parser.error("The checkpoint and all output paths must be distinct")
 
     if "onnx" in include:
-        # Save the ONNX model in the same directory of the checkpoint if not determined
-        onnx_path = args.onnx_path or checkpoint_path.with_suffix(".onnx")
-
-        exported_paths[0] = export_onnxruntime(
-            onnx_path,
+        export_onnxruntime(
+            str(onnx_path),
             checkpoint_path,
             size=tuple(args.image_size),
             size_divisible=args.size_divisible,
@@ -171,26 +185,21 @@ def cli_main():
             opset_version=args.opset,
             batch_size=args.batch_size,
             vanilla=args.vanilla,
+            simplify=args.simplify,
         )
 
     if "engine" in include:
-        # Save the ONNX and seriesed engine in the same directory of the checkpoint if not determined
-        onnx_path = args.onnx_path or checkpoint_path.with_suffix(".trt.onnx")
-        tensorrt_path = args.trt_path or checkpoint_path.with_suffix(".engine")
-
         input_sample = torch.rand(args.batch_size, 3, *args.image_size)
-        exported_paths[1] = export_tensorrt(
+        export_tensorrt(
             checkpoint_path,
             score_thresh=args.score_thresh,
             nms_thresh=args.nms_thresh,
             version=args.version,
-            onnx_path=str(onnx_path),
-            engine_path=str(tensorrt_path),
+            onnx_path=str(trt_graph_path),
+            engine_path=str(engine_path),
             input_sample=input_sample,
+            simplify=args.simplify,
         )
-
-    # Finish
-    exported_paths = [str(x) for x in exported_paths if x]  # filter out '' and None
 
 
 if __name__ == "__main__":

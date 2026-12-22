@@ -8,7 +8,6 @@ import pytest
 import torch
 from torch import Tensor
 from torchvision.io import read_image
-from torchvision.ops._register_onnx_ops import _onnx_opset_version
 from yolort import models
 from yolort.runtime import PredictorORT
 from yolort.runtime.ort_helper import export_onnx
@@ -31,7 +30,7 @@ class TestONNXExporter:
 
         # export to onnx models
         batch_size = len(inputs_list[0])
-        export_onnx(onnx_io, model=model, opset_version=_onnx_opset_version, batch_size=batch_size)
+        export_onnx(onnx_io, model=model, batch_size=batch_size)
 
         # validate the exported model with onnx runtime
         for test_inputs in inputs_list:
