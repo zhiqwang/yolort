@@ -17,7 +17,7 @@ class NestedTensor(NamedTuple):
     a single tensor.
 
     This works by padding the images to the same size, and storing in a
-    field the original sizes of each image.
+    field the resized height and width of each image before padding.
     """
 
     tensors: Tensor
@@ -203,16 +203,24 @@ class YOLOTransform(nn.Module):
         image_list = NestedTensor(tensors=images, image_sizes=image_sizes_list)
 
         if targets is not None:
-            targets_batched = []
+            target_rows: List[Tensor] = []
+            batch_h, batch_w = images.shape[-2:]
             for i, target in enumerate(targets):
                 num_objects = len(target["labels"])
                 if num_objects > 0:
                     targets_merged = torch.full((num_objects, 6), i, dtype=torch.float32, device=device)
                     targets_merged[:, 1] = target["labels"]
-                    targets_merged[:, 2:] = target["boxes"]
-                    targets_batched.append(targets_merged)
-            if targets_batched:
-                targets_batched = torch.cat(targets_batched, dim=0)
+                    # resize() normalizes cxcywh relative to the unpadded image.
+                    h, w = image_sizes_list[i]
+                    top, left = (batch_h - h) // 2, (batch_w - w) // 2
+                    cx, cy, bw, bh = target["boxes"].unbind(1)
+                    targets_merged[:, 2] = (cx * w + left) / batch_w
+                    targets_merged[:, 3] = (cy * h + top) / batch_h
+                    targets_merged[:, 4] = bw * w / batch_w
+                    targets_merged[:, 5] = bh * h / batch_h
+                    target_rows.append(targets_merged)
+            if target_rows:
+                targets_batched = torch.cat(target_rows, dim=0)
             else:
                 targets_batched = torch.zeros((0, 6), dtype=torch.float32, device=device)
         else:
@@ -318,12 +326,9 @@ class YOLOTransform(nn.Module):
         for i in range(batched_imgs.shape[0]):
             img = images[i]
             channel, img_h, img_w = img.shape
-            # divide padding into 2 sides below
-            dh = (max_size[1] - img_h) / 2
-            dh = int(round(dh - 0.1))
-
-            dw = (max_size[2] - img_w) / 2
-            dw = int(round(dw - 0.1))
+            # Put an odd extra pixel on the bottom or right.
+            dh = (max_size[1] - img_h) // 2
+            dw = (max_size[2] - img_w) // 2
 
             batched_imgs[i, :channel, dh : dh + img_h, dw : dw + img_w].copy_(img)
 
@@ -334,11 +339,13 @@ class YOLOTransform(nn.Module):
         result: List[Dict[str, Tensor]],
         image_shapes: Tensor,
         original_image_sizes: List[Tuple[int, int]],
+        resized_image_sizes: Optional[List[Tuple[int, int]]] = None,
     ) -> List[Dict[str, Tensor]]:
 
         for i, (pred, o_im_s) in enumerate(zip(result, original_image_sizes)):
             boxes = pred["boxes"]
-            boxes = scale_coords(boxes, image_shapes, o_im_s)
+            resized = resized_image_sizes[i] if resized_image_sizes is not None else None
+            boxes = scale_coords(boxes, image_shapes, o_im_s, resized)
             result[i]["boxes"] = boxes
 
         return result
@@ -351,10 +358,24 @@ class YOLOTransform(nn.Module):
         return format_string
 
 
-def scale_coords(boxes: Tensor, new_size: Tensor, original_size: Tuple[int, int]) -> Tensor:
+def scale_coords(
+    boxes: Tensor,
+    new_size: Tensor,
+    original_size: Tuple[int, int],
+    resized_size: Optional[Tuple[int, int]] = None,
+) -> Tensor:
     """
     Rescale boxes (xyxy) from new_size to original_size
     """
+    if resized_size is not None:
+        # The batch canvas alone cannot recover either the per-image scale or
+        # the integer padding, especially for mixed aspect ratios.
+        h, w = resized_size
+        top, left = (new_size[0] - h) // 2, (new_size[1] - w) // 2
+        x1, y1, x2, y2 = boxes.unbind(1)
+        sx, sy = original_size[1] / w, original_size[0] / h
+        return torch.stack(((x1 - left) * sx, (y1 - top) * sy, (x2 - left) * sx, (y2 - top) * sy), dim=1)
+
     gain = torch.min(new_size[0] / original_size[0], new_size[1] / original_size[1])
     pad = (new_size[1] - original_size[1] * gain) / 2, (new_size[0] - original_size[0] * gain) / 2
     xmin, ymin, xmax, ymax = boxes.unbind(1)

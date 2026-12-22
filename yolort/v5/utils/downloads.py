@@ -3,12 +3,14 @@
 Download utils
 """
 
+import hashlib
 import os
 import platform
 import subprocess
 import time
 import urllib
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 import requests
@@ -22,26 +24,30 @@ def gsutil_getsize(url=""):
 
 
 def safe_download(file, url, url2=None, min_bytes=1e0, error_msg="", hash_prefix=None):
-    """
-    Attempts to download file from url or url2, checks
-    and removes incomplete downloads < min_bytes
-    """
+    """Only publish a download after checking its size and optional hash."""
     file = Path(file)
-    assert_msg = f"Downloaded file '{file}' does not exist or size is < min_bytes={min_bytes}"
-    try:  # url1
-        print(f"Downloading {url} to {file}...")
-        download_url_to_file(url, str(file), hash_prefix=hash_prefix)
-        assert file.exists() and file.stat().st_size > min_bytes, assert_msg  # check
-    except Exception as e:  # url2
-        file.unlink(missing_ok=True)  # remove partial downloads
-        print(f"ERROR: {e}\nRe-attempting {url2 or url} to {file}...")
-        # curl download, retry and resume on fail
-        os.system(f"curl -L '{url2 or url}' -o '{file}' --retry 3 -C -")
-    finally:
-        if not file.exists() or file.stat().st_size < min_bytes:  # check
-            file.unlink(missing_ok=True)  # remove partial downloads
-            print(f"ERROR: {assert_msg}\n{error_msg}")
-        print("")
+    # Different releases use the same filename. Only reuse a verified copy.
+    if hash_prefix and file.is_file() and file.stat().st_size >= min_bytes:
+        digest = hashlib.sha256()
+        with file.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        if digest.hexdigest().startswith(hash_prefix):
+            return
+
+    with TemporaryDirectory(dir=str(file.parent)) as directory:
+        candidate = Path(directory) / file.name
+        for attempt, source in enumerate((url, url2 or url)):
+            try:
+                download_url_to_file(source, str(candidate), hash_prefix=hash_prefix)
+                if candidate.stat().st_size < min_bytes:
+                    raise OSError(f"Downloaded file is smaller than {min_bytes} bytes")
+            except (OSError, RuntimeError) as exc:
+                if attempt:
+                    raise RuntimeError(f"Failed to download {file}. {error_msg}".strip()) from exc
+            else:
+                candidate.replace(file)
+                return
 
 
 def attempt_download(file, repo="ultralytics/yolov5", hash_prefix=None):

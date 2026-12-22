@@ -200,7 +200,7 @@ class PredictorTRT:
 
         # Rescale coordinate
         im_shape = torch.tensor(samples.tensors.shape[-2:])
-        detections = self.transform.postprocess(results, im_shape, original_image_sizes)
+        detections = self.transform.postprocess(results, im_shape, original_image_sizes, samples.image_sizes)
 
         return detections
 

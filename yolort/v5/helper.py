@@ -3,11 +3,14 @@ import contextlib
 import sys
 from pathlib import Path
 
+import numpy as np
 import torch
 from torch import nn
 
-from .models.yolo import Detect
+from .models import common
+from .models.yolo import Detect, DetectionModel
 from .utils import attempt_download
+from .utils import activations
 
 __all__ = ["add_yolov5_context", "load_yolov5_model", "get_yolov5_size"]
 
@@ -46,6 +49,49 @@ def get_yolov5_size(depth_multiple, width_multiple):
     )
 
 
+def _load_checkpoint(path):
+    # PyTorch 2.6+ supports named globals for upstream modules saved as
+    # models.*. Keep the restricted loader and scope the aliases to this load.
+    if not hasattr(torch.serialization, "get_unsafe_globals_in_checkpoint"):
+        return torch.load(path, map_location="cpu")
+
+    layers = [
+        nn.Sequential,
+        nn.ModuleList,
+        nn.Conv2d,
+        nn.BatchNorm2d,
+        nn.MaxPool2d,
+        nn.Upsample,
+        nn.SiLU,
+        nn.Hardswish,
+        nn.LeakyReLU,
+        nn.Identity,
+        Detect,
+        DetectionModel,
+        common.Conv,
+        common.Bottleneck,
+        common.BottleneckCSP,
+        common.C3,
+        common.Concat,
+        common.Focus,
+        common.SPP,
+        common.SPPF,
+        activations.SiLU,
+        activations.Hardswish,
+    ]
+    aliases = [
+        (layer, layer.__module__[len("yolort.v5.") :] + "." + layer.__name__)
+        for layer in layers
+        if layer.__module__.startswith("yolort.v5.")
+    ]
+    aliases.append((DetectionModel, "models.yolo.Model"))
+    # Release checkpoints also contain NumPy arrays in their training metadata.
+    metadata = [np.ndarray, np.dtype, np.core.multiarray._reconstruct]
+    metadata.extend(type(np.dtype(dtype)) for dtype in (np.float32, np.float64, np.int64))
+    with torch.serialization.safe_globals(layers + aliases + metadata):
+        return torch.load(path, map_location="cpu", weights_only=True)
+
+
 def load_yolov5_model(checkpoint_path: str, fuse: bool = False):
     """
     Creates a specified YOLOv5 model.
@@ -64,7 +110,7 @@ def load_yolov5_model(checkpoint_path: str, fuse: bool = False):
     """
 
     with add_yolov5_context():
-        ckpt = torch.load(attempt_download(checkpoint_path), map_location=torch.device("cpu"))
+        ckpt = _load_checkpoint(attempt_download(checkpoint_path))
         if fuse:
             model = ckpt["ema" if ckpt.get("ema") else "model"].float().fuse().eval()
         else:  # without layer fuse

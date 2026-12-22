@@ -178,7 +178,9 @@ class YOLOv5(nn.Module):
             else:
                 im_shape = torch.tensor(samples.tensors.shape[-2:])
 
-            detections = self.transform.postprocess(result, im_shape, original_image_sizes)
+            detections = self.transform.postprocess(
+                result, im_shape, original_image_sizes, samples.image_sizes
+            )
 
         if torch.jit.is_scripting():
             if not self._has_warned:
@@ -267,7 +269,7 @@ class YOLOv5(nn.Module):
         checkpoint_path: str,
         *,
         size: Tuple[int, int] = (640, 640),
-        size_divisible: int = 32,
+        size_divisible: Optional[int] = None,
         fixed_shape: Optional[Tuple[int, int]] = None,
         fill_color: int = 114,
         **kwargs: Any,
@@ -279,7 +281,8 @@ class YOLOv5(nn.Module):
             checkpoint_path (str): Path of the YOLOv5 checkpoint model.
             size: (Tuple[int, int]): the minimum and maximum size of the image to be rescaled.
                 Default: (640, 640)
-            size_divisible (int): stride of the models. Default: 32
+            size_divisible (int, optional): Padding stride. Defaults to the largest
+                stride in the checkpoint (32 for P5, 64 for P6).
             fixed_shape (Tuple[int, int], optional): Padding mode for letterboxing. If set to `True`,
                 the image will be padded to shape `fixed_shape` if specified. Instead the image will
                 be padded to a minimum rectangle to match `min_size / max_size` and each of its edges
@@ -287,8 +290,11 @@ class YOLOv5(nn.Module):
             fill_color (int): fill value for padding. Default: 114
         """
         model = YOLO.load_from_yolov5(checkpoint_path, **kwargs)
+        if size_divisible is None:
+            size_divisible = max(model.anchor_generator.strides)
         yolov5 = cls(
             model=model,
+            num_classes=model.head.num_classes,
             size=size,
             size_divisible=size_divisible,
             fixed_shape=fixed_shape,

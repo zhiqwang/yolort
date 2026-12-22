@@ -32,7 +32,8 @@ def load_from_ultralytics(checkpoint_path: str, version: str = "r6.0"):
 
     checkpoint_yolov5 = load_yolov5_model(checkpoint_path)
     num_classes = checkpoint_yolov5.yaml["nc"]
-    strides = checkpoint_yolov5.stride
+    # Upstream stores a Tensor, while yolort and TorchScript expect List[int].
+    strides = [int(stride) for stride in checkpoint_yolov5.stride]
     # YOLOv5 will change the anchors setting when using the auto-anchor mechanism. So we
     # use the following formula to compute the anchor_grids instead of attaching it via
     # checkpoint_yolov5.yaml["anchors"]

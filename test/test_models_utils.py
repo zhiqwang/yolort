@@ -63,6 +63,12 @@ class TestDecodeSingle:
 
 
 class TestBboxIou:
+    def test_preserves_no_grad(self):
+        boxes = torch.tensor([[0.0, 0.0, 4.0, 5.0]])
+        with torch.no_grad():
+            bbox_iou(boxes.T, boxes)
+            assert not torch.is_grad_enabled()
+
     def test_identical_boxes(self):
         box1 = torch.tensor([0.0, 0.0, 10.0, 10.0])
         box2 = torch.tensor([[0.0, 0.0, 10.0, 10.0]])
