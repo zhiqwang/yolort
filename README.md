@@ -125,6 +125,34 @@ img_path = "test/assets/bus.jpg"
 predictions = model.predict(img_path)
 ```
 
+`load_from_yolov5` reads the number of classes and the largest stride from the checkpoint. It pads images to multiples of 32 for P5 and 64 for P6. Pass `size_divisible` to override the stride.
+
+### Training with PyTorch
+
+`DefaultTask` is a PyTorch `nn.Module`. Your training loop controls optimization, train/eval mode and logging. Each dataset item should contain a float RGB tensor in the range 0–1 and a target dictionary with pixel coordinates in `boxes` (xyxy) and zero-based class IDs in `labels`.
+
+```python
+from yolort.data.data_module import DetectionDataModule
+from yolort.trainer import DefaultTask
+
+data = DetectionDataModule(train_dataset, val_dataset, batch_size=4)
+task = DefaultTask(arch="yolov5s", num_classes=80)
+optimizer = task.configure_optimizers()
+
+task.train()
+for batch in data.train_dataloader():
+    optimizer.zero_grad()
+    loss = task.training_step(batch)
+    loss.backward()
+    optimizer.step()
+
+task.eval()
+results = [task.validation_step(batch) for batch in data.val_dataloader()]
+print(task.validation_epoch_end(results)["avg_val_iou"])
+```
+
+Validation matches boxes one-to-one within each class and averages IoU over images. Unmatched boxes and empty images score zero. For COCO metrics, install `pycocotools`, pass `annotation_path` to `DefaultTask` and include `image_id` in each target. Call `test_step` for each batch, then `test_epoch_end()` for the results. Use `task.evaluator.reset()` before a new evaluation.
+
 ## 🚀 Deployment
 
 ### Inference on LibTorch backend
@@ -146,11 +174,26 @@ y_runtime = PredictorORT(engine_path, device="cpu")
 predictions = y_runtime.predict("bus.jpg")
 ```
 
+By default the exported graph accepts one CHW input per image and returns scores, labels and boxes for each image. Set `batch_size` at export time to fix the number of inputs. Each image can have a different height and width.
+
+For a dynamic batch, resize and pad the images to a common shape divisible by the model stride. Pass a float32 RGB array of shape `[B, 3, H, W]` in the range 0–1.
+
+```python
+from yolort.runtime.ort_helper import export_onnx
+
+export_onnx("batch.onnx", checkpoint_path="yolov5s.pt", skip_preprocess=True)
+scores, labels, boxes = PredictorORT("batch.onnx").predict(batch)
+valid = labels[0] >= 0
+first_image_boxes = boxes[0, valid]
+```
+
+Scores and labels have shape `[B, K]` and boxes have shape `[B, K, 4]`, where `K` is the detection limit per image. Boxes use coordinates in the padded input. Padding entries have label `-1`, zero scores and zero coordinates.
+
 Please check out this [tutorial](https://zhiqwang.com/yolort/notebooks/export-onnx-inference-onnxruntime.html) to use yolort's ONNX model conversion and ONNX Runtime inferencing. And you can use the [example](deployment/onnxruntime) for ONNX Runtime C++ interface.
 
 ### Inference on TensorRT backend
 
-The pipeline for TensorRT deployment is also very easy to use.
+Running `python tools/export_model.py --checkpoint_path yolov5s.pt --include onnx engine` writes separate graphs for ONNX Runtime (`yolov5s.onnx`) and TensorRT (`yolov5s.trt.onnx`) alongside the engine (`yolov5s.engine`). Add `--simplify` to simplify both graphs with `onnxsim`.
 
 ```python
 import torch
