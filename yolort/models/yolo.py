@@ -1,9 +1,7 @@
 # Copyright (c) 2020, yolort team. All rights reserved.
 
-import warnings
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
 
-import torch
 from torch import nn, Tensor
 from yolort.utils import load_state_dict_from_url
 
@@ -124,63 +122,21 @@ class YOLO(nn.Module):
             )
         self.post_process = post_process
 
-        # used only on torchscript mode
-        self._has_warned = False
-
-    @torch.jit.unused
-    def eager_outputs(
-        self,
-        losses: Dict[str, Tensor],
-        detections: List[Dict[str, Tensor]],
-    ) -> Tuple[Dict[str, Tensor], List[Dict[str, Tensor]]]:
-        if self.training:
-            return losses
-
-        return detections
-
     def forward(
         self,
         samples: Tensor,
         targets: Optional[Tensor] = None,
-    ) -> Tuple[Dict[str, Tensor], List[Dict[str, Tensor]]]:
-        """
-        Args:
-            samples (NestedTensor): Expects a NestedTensor, which consists of:
-               - samples.tensor: batched images, of shape [batch_size x 3 x H x W]
-            targets (list[Dict[Tensor]]): ground-truth boxes present in the image (optional)
-
-        Returns:
-            result (list[BoxList] or dict[Tensor]): the output from the model.
-                During training, it returns a dict[Tensor] which contains the losses.
-                During testing, it returns list[BoxList] contains additional fields
-                like `scores`, `labels` and `mask` (for Mask R-CNN models).
-        """
-        # get the features from the backbone
+    ) -> Dict[str, Tensor] | List[Dict[str, Tensor]] | tuple[Tensor, Tensor]:
+        """Return losses, per-image detections or the decoder's boxes and scores for TensorRT."""
         features = self.backbone(samples)
-
-        # compute the yolo heads outputs using the features
         head_outputs = self.head(features)
-
-        # create the set of anchors
-        grids, shifts = self.anchor_generator(features)
-        losses = {}
-        detections: List[Dict[str, Tensor]] = []
-
         if self.training:
-            assert targets is not None
-            # compute the losses
-            losses = self.compute_loss(targets, head_outputs)
-        else:
-            # compute the detections
-            detections = self.post_process(head_outputs, grids, shifts)
+            if targets is None:
+                raise ValueError("Training requires targets")
+            return self.compute_loss(targets, head_outputs)
 
-        if torch.jit.is_scripting():
-            if not self._has_warned:
-                warnings.warn("YOLO always returns a (Losses, Detections) tuple in scripting.")
-                self._has_warned = True
-            return losses, detections
-        else:
-            return self.eager_outputs(losses, detections)
+        grids, shifts = self.anchor_generator(features)
+        return self.post_process(head_outputs, grids, shifts)
 
     @classmethod
     def load_from_yolov5(

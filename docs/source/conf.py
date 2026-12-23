@@ -79,10 +79,7 @@ nbsphinx_requirejs_path = ""
 nbsphinx_execute = "never"
 
 nbsphinx_epilog = """
-View this document as a notebook:
-https://github.com/zhiqwang/yolort/blob/main/{{ env.doc2path(env.docname, base=None) }}
-
-----
+`View the notebook on GitHub <https://github.com/zhiqwang/yolort/blob/main/{{ env.docname }}.ipynb>`_
 """
 
 nbsphinx_prolog = """

@@ -5,21 +5,14 @@ from typing import Any, Callable, List, Optional
 
 import torch.utils.data
 from torch.utils.data.dataset import Dataset
-from yolort.utils import is_module_available, requires_module
-
-if is_module_available("pytorch_lightning"):
-    from pytorch_lightning import LightningDataModule
 
 from .coco import COCODetection
 from .transforms import collate_fn, default_train_transforms, default_val_transforms
 from .voc import VOCDetection
 
 
-@requires_module("pytorch_lightning")
-class DetectionDataModule(LightningDataModule):
-    """
-    Wrapper of Datasets in LightningDataModule
-    """
+class DetectionDataModule:
+    """Build standard PyTorch data loaders for variable-sized images and targets."""
 
     def __init__(
         self,
@@ -28,11 +21,7 @@ class DetectionDataModule(LightningDataModule):
         test_dataset: Optional[Dataset] = None,
         batch_size: int = 16,
         num_workers: int = 0,
-        *args: Any,
-        **kwargs: Any,
     ) -> None:
-        super().__init__(*args, **kwargs)
-
         self._train_dataset = train_dataset
         self._val_dataset = val_dataset
         self._test_dataset = test_dataset
@@ -40,49 +29,26 @@ class DetectionDataModule(LightningDataModule):
         self.batch_size = batch_size
         self.num_workers = num_workers
 
-    def train_dataloader(self) -> None:
-        """
-        VOCDetection and COCODetection
-        Args:
-            batch_size: size of batch
-            transforms: custom transforms
-        """
-        # Creating data loaders
-        batch_sampler = torch.utils.data.BatchSampler(
-            torch.utils.data.RandomSampler(self._train_dataset),
-            self.batch_size,
-            drop_last=True,
-        )
-
-        loader = torch.utils.data.DataLoader(
-            self._train_dataset,
-            batch_sampler=batch_sampler,
+    def _loader(self, dataset, train=False) -> torch.utils.data.DataLoader:
+        if dataset is None:
+            raise ValueError("No dataset was provided for this split")
+        return torch.utils.data.DataLoader(
+            dataset,
+            batch_size=self.batch_size,
+            shuffle=train,
+            drop_last=train,
             collate_fn=collate_fn,
             num_workers=self.num_workers,
         )
 
-        return loader
+    def train_dataloader(self) -> torch.utils.data.DataLoader:
+        return self._loader(self._train_dataset, train=True)
 
-    def val_dataloader(self) -> None:
-        """
-        VOCDetection and COCODetection
-        Args:
-            batch_size: size of batch
-            transforms: custom transforms
-        """
-        # Creating data loaders
-        sampler = torch.utils.data.SequentialSampler(self._val_dataset)
+    def val_dataloader(self) -> torch.utils.data.DataLoader:
+        return self._loader(self._val_dataset)
 
-        loader = torch.utils.data.DataLoader(
-            self._val_dataset,
-            self.batch_size,
-            sampler=sampler,
-            drop_last=False,
-            collate_fn=collate_fn,
-            num_workers=self.num_workers,
-        )
-
-        return loader
+    def test_dataloader(self) -> torch.utils.data.DataLoader:
+        return self._loader(self._test_dataset)
 
 
 class COCODetectionDataModule(DetectionDataModule):

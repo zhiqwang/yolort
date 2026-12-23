@@ -4,11 +4,10 @@ Test for exporting model to ONNX and inference with ONNX Runtime
 import io
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
-from torch import Tensor
 from torchvision.io import read_image
-from torchvision.ops._register_onnx_ops import _onnx_opset_version
 from yolort import models
 from yolort.runtime import PredictorORT
 from yolort.runtime.ort_helper import export_onnx
@@ -31,32 +30,16 @@ class TestONNXExporter:
 
         # export to onnx models
         batch_size = len(inputs_list[0])
-        export_onnx(onnx_io, model=model, opset_version=_onnx_opset_version, batch_size=batch_size)
+        export_onnx(onnx_io, model=model, batch_size=batch_size)
 
-        # validate the exported model with onnx runtime
-        for test_inputs in inputs_list:
+        runtime = PredictorORT(onnx_io.getvalue())
+        for images in inputs_list:
             with torch.no_grad():
-                if isinstance(test_inputs, Tensor) or isinstance(test_inputs, list):
-                    test_inputs = (test_inputs,)
-                test_outputs = model(*test_inputs)
-                if isinstance(test_outputs, Tensor):
-                    test_outputs = (test_outputs,)
-            self.ort_validate(onnx_io, test_inputs, test_outputs)
-
-    def ort_validate(self, onnx_io, inputs, outputs):
-
-        inputs, _ = torch.jit._flatten(inputs)
-        outputs, _ = torch.jit._flatten(outputs)
-
-        inputs = list(map(to_numpy, inputs))
-        outputs = list(map(to_numpy, outputs))
-
-        y_runtime = PredictorORT(onnx_io.getvalue())
-        # Inference on ONNX Runtime
-        ort_outs = y_runtime.predict(inputs)
-
-        for i in range(0, len(outputs)):
-            torch.testing.assert_allclose(outputs[i], ort_outs[i], rtol=1e-03, atol=1e-05)
+                predictions = model(images)
+            outputs = [to_numpy(pred[key]) for pred in predictions for key in ("scores", "labels", "boxes")]
+            actual = runtime.predict([to_numpy(image) for image in images])
+            for expected, result in zip(outputs, actual, strict=True):
+                np.testing.assert_allclose(result, expected, rtol=1e-3, atol=1e-5)
 
     def get_image(self, img_name):
 

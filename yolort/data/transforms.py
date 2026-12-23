@@ -222,11 +222,6 @@ class RandomZoomOut(nn.Module):
             raise ValueError(f"Invalid canvas side range provided {side_range}.")
         self.p = p
 
-    @torch.jit.unused
-    def _get_fill_value(self, is_pil: bool) -> int:
-        # We fake the type to make it work on JIT
-        return tuple(int(x) for x in self.fill) if is_pil else 0
-
     def forward(
         self,
         image: Tensor,
@@ -253,11 +248,7 @@ class RandomZoomOut(nn.Module):
         right = canvas_width - (left + orig_w)
         bottom = canvas_height - (top + orig_h)
 
-        if torch.jit.is_scripting():
-            fill = 0
-        else:
-            fill = self._get_fill_value(F._is_pil_image(image))
-
+        fill = 0 if isinstance(image, Tensor) else tuple(int(x) for x in self.fill)
         image = F.pad(image, [left, top, right, bottom], fill=fill)
         if isinstance(image, Tensor):
             # PyTorch's pad supports only integers on fill. So we need to overwrite the colour

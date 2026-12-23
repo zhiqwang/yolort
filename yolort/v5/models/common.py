@@ -15,7 +15,6 @@ import requests
 import torch
 from PIL import Image
 from torch import nn, Tensor
-from torch.cuda import amp
 from torch.nn import functional as F
 from yolort.v5.utils.general import (
     colorstr,
@@ -288,14 +287,8 @@ class Concat(nn.Module):
         super().__init__()
         self.d = dimension
 
-    # torchscript does not yet support *args, so we overload method
-    # allowing it to take either a List[Tensor] or single Tensor
-    def forward(self, x: List[Tensor]) -> Tensor:
-        if isinstance(x, Tensor):
-            prev_features = [x]
-        else:
-            prev_features = x
-        return torch.cat(prev_features, self.d)
+    def forward(self, x: List[Tensor] | Tensor) -> Tensor:
+        return x if isinstance(x, Tensor) else torch.cat(x, self.d)
 
 
 class Flatten(nn.Module):
@@ -496,7 +489,7 @@ class AutoShape(nn.Module):
         t = [time_sync()]
         p = next(self.model.parameters())  # for device and type
         if isinstance(imgs, Tensor):  # torch
-            with amp.autocast(enabled=p.device.type != "cpu"):
+            with torch.autocast(device_type=p.device.type, enabled=p.device.type == "cuda"):
                 return self.model(imgs.to(p.device).type_as(p), augment, profile)  # inference
 
         # Pre-process
@@ -531,7 +524,7 @@ class AutoShape(nn.Module):
         x = torch.from_numpy(x).to(p.device).type_as(p) / 255  # uint8 to fp16/32
         t.append(time_sync())
 
-        with amp.autocast(enabled=p.device.type != "cpu"):
+        with torch.autocast(device_type=p.device.type, enabled=p.device.type == "cuda"):
             # Inference
             y = self.model(x, augment, profile)  # forward
             t.append(time_sync())

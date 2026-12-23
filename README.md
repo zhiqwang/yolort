@@ -14,7 +14,7 @@ ______________________________________________________________________
 
 ______________________________________________________________________
 
-[![Python Version](https://img.shields.io/badge/Python-3.6--3.10-FFD43B?logo=python)](https://pypi.org/project/yolort/)
+[![Python Version](https://img.shields.io/badge/Python-3.12--3.14-FFD43B?logo=python)](https://pypi.org/project/yolort/)
 [![PyPI version](https://img.shields.io/pypi/v/yolort?color=4D97FF&logo=PyPI)](https://badge.fury.io/py/yolort)
 [![PyPI downloads](https://static.pepy.tech/personalized-badge/yolort?period=total&units=international_system&left_color=grey&right_color=brightgreen&left_text=pypi%20downloads)](https://pepy.tech/project/yolort)
 [![Github downloads](https://img.shields.io/github/downloads/zhiqwang/yolort/total?label=Model%20downloads&logo=PyTorch&color=FF6F00&logoColor=EE4C2C)](https://github.com/zhiqwang/yolort/releases)
@@ -32,7 +32,7 @@ ______________________________________________________________________
 
 ## 🤗 Introduction
 
-**What it is.** Yet another implementation of Ultralytics's [YOLOv5](https://github.com/ultralytics/yolov5). yolort aims to make the training and inference of the object detection task integrate more seamlessly together. yolort now adopts the same model structure as the official YOLOv5. The significant difference is that we adopt the dynamic shape mechanism, and within this, we can embed both pre-processing (letterbox) and post-processing (nms) into the model graph, which simplifies the deployment strategy. In this sense, yolort makes it possible to deploy the object detection more easily and friendly on `LibTorch`, `ONNX Runtime`, `TVM`, `TensorRT` and so on.
+**What it is.** `yolort` implements [YOLOv5](https://github.com/ultralytics/yolov5) in PyTorch. You can train a detector, load upstream checkpoints and export a graph with dynamic image sizes, letterboxing and non-maximum suppression for ONNX Runtime. TensorRT exports use the EfficientNMS plugin.
 
 **About the code.** Follow the design principle of [detr](https://github.com/facebookresearch/detr):
 
@@ -48,11 +48,8 @@ ______________________________________________________________________
 - *Dec. 25, 2021*. Support exporting to `TensorRT`, and inferencing with `TensorRT` Python interface.
 - *Sep. 24, 2021*. Add `ONNX Runtime` C++ interface example. Thanks to [Fidan](https://github.com/itsnine).
 - *Feb. 5, 2021*. Add `TVM` compile and inference notebooks.
-- *Nov. 21, 2020*. Add graph visualization tools.
 - *Nov. 17, 2020*. Support exporting to `ONNX`, and inferencing with `ONNX Runtime` Python interface.
 - *Nov. 16, 2020*. Refactor YOLO modules and support *dynamic shape/batch* inference.
-- *Nov. 4, 2020*. Add `LibTorch` C++ inference example.
-- *Oct. 8, 2020*. Support exporting to `TorchScript` model.
 
 ## 🛠️ Usage
 
@@ -60,7 +57,12 @@ There are no extra compiled components in `yolort` and package dependencies are 
 
 ### Installation and Inference Examples
 
-- Above all, follow the [official instructions](https://pytorch.org/get-started/locally/) to install PyTorch 1.8.0+ and torchvision 0.9.0+
+Use Python 3.12 or newer with PyTorch 2.12.1+ and TorchVision 0.27.1+. For a new environment we recommend Python 3.14, PyTorch 2.16.0 and TorchVision 0.29.2. Follow the [PyTorch installation instructions](https://pytorch.org/get-started/locally/) to select the wheels for your hardware.
+
+```shell
+# CPU example for Linux
+python -m pip install torch==2.16.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cpu
+```
 
 - Installation via pip
 
@@ -83,7 +85,7 @@ There are no extra compiled components in `yolort` and package dependencies are 
 - Install pycocotools (for evaluation on COCO):
 
   ```shell
-  pip install -U 'git+https://github.com/ppwwyyxx/cocoapi.git#subdirectory=PythonAPI'
+  python -m pip install pycocotools
   ```
 
 - To read a source of image(s) and detect its objects 🔥
@@ -125,15 +127,39 @@ img_path = "test/assets/bus.jpg"
 predictions = model.predict(img_path)
 ```
 
+`load_from_yolov5` reads the number of classes and the largest stride from the checkpoint. It pads images to multiples of 32 for P5 and 64 for P6. Pass `size_divisible` to override the stride.
+
+### Training with PyTorch
+
+`DefaultTask` is a PyTorch `nn.Module`. Your training loop controls optimization, train/eval mode and logging. Each dataset item should contain a float RGB tensor in the range 0–1 and a target dictionary with pixel coordinates in `boxes` (xyxy) and zero-based class IDs in `labels`.
+
+```python
+from yolort.data.data_module import DetectionDataModule
+from yolort.trainer import DefaultTask
+
+data = DetectionDataModule(train_dataset, val_dataset, batch_size=4)
+task = DefaultTask(arch="yolov5s", num_classes=80)
+optimizer = task.configure_optimizers()
+
+task.train()
+for batch in data.train_dataloader():
+    optimizer.zero_grad()
+    loss = task.training_step(batch)
+    loss.backward()
+    optimizer.step()
+
+task.eval()
+results = [task.validation_step(batch) for batch in data.val_dataloader()]
+print(task.validation_epoch_end(results)["avg_val_iou"])
+```
+
+Validation matches boxes one-to-one within each class and averages IoU over images. Unmatched boxes and empty images score zero. For COCO metrics, install `pycocotools`, pass `annotation_path` to `DefaultTask` and include `image_id` in each target. Call `test_step` for each batch, then `test_epoch_end()` for the results. Use `task.evaluator.reset()` before a new evaluation.
+
 ## 🚀 Deployment
-
-### Inference on LibTorch backend
-
-We provide a [tutorial](https://zhiqwang.com/yolort/notebooks/inference-pytorch-export-libtorch.html) to demonstrate how the model is converted into `torchscript`. And we provide a [C++ example](deployment/libtorch) of how to do inference with the serialized `torchscript` model.
 
 ### Inference on ONNX Runtime backend
 
-We provide a pipeline for deploying yolort with ONNX Runtime.
+ONNX export uses the PyTorch `torch.export` backend and requires opset 18 or newer. Install `onnxruntime` and `opencv-python-headless` to run the example below.
 
 ```python
 from yolort.runtime import PredictorORT
@@ -146,11 +172,26 @@ y_runtime = PredictorORT(engine_path, device="cpu")
 predictions = y_runtime.predict("bus.jpg")
 ```
 
+By default the exported graph accepts one CHW input per image and returns scores, labels and boxes for each image. Set `batch_size` at export time to fix the number of inputs. Each image can have a different height and width.
+
+For a dynamic batch, resize and pad the images to a common shape divisible by the model stride. Pass a float32 RGB array of shape `[B, 3, H, W]` in the range 0–1.
+
+```python
+from yolort.runtime.ort_helper import export_onnx
+
+export_onnx("batch.onnx", checkpoint_path="yolov5s.pt", skip_preprocess=True)
+scores, labels, boxes = PredictorORT("batch.onnx").predict(batch)
+valid = labels[0] >= 0
+first_image_boxes = boxes[0, valid]
+```
+
+Scores and labels have shape `[B, K]` and boxes have shape `[B, K, 4]`, where `K` is the detection limit per image. Boxes use coordinates in the padded input. Padding entries have label `-1`, zero scores and zero coordinates.
+
 Please check out this [tutorial](https://zhiqwang.com/yolort/notebooks/export-onnx-inference-onnxruntime.html) to use yolort's ONNX model conversion and ONNX Runtime inferencing. And you can use the [example](deployment/onnxruntime) for ONNX Runtime C++ interface.
 
 ### Inference on TensorRT backend
 
-The pipeline for TensorRT deployment is also very easy to use.
+Running `python tools/export_model.py --checkpoint_path yolov5s.pt --include onnx engine` writes separate graphs for ONNX Runtime (`yolov5s.onnx`) and TensorRT (`yolov5s.trt.onnx`) alongside the engine (`yolov5s.engine`). Add `--simplify` to simplify both graphs with `onnxsim`.
 
 ```python
 import torch
@@ -166,12 +207,6 @@ predictions = y_runtime.predict("bus.jpg")
 ```
 
 Besides, we provide a [tutorial](https://zhiqwang.com/yolort/notebooks/onnx-graphsurgeon-inference-tensorrt.html) detailing yolort's model conversion to TensorRT and the use of the Python interface. Please check this [example](deployment/tensorrt) if you want to use the C++ interface.
-
-## 🎨 Model Graph Visualization
-
-Now, `yolort` can draw the model graph directly, checkout our [tutorial](https://zhiqwang.com/yolort/notebooks/model-graph-visualization.html) to see how to use and visualize the model graph.
-
-<a href="notebooks/assets/yolov5_graph_visualize.svg"><img src="notebooks/assets/yolov5_graph_visualize.svg" alt="YOLO model visualize" width="500"/></a>
 
 ## 👋 Contributing
 

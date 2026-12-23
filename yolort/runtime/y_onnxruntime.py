@@ -1,7 +1,7 @@
 # Copyright (c) 2021, yolort team. All rights reserved.
 
 import logging
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, List, Optional
 
 import numpy as np
 from yolort.utils import contains_any_tensor, is_module_available, requires_module
@@ -43,7 +43,7 @@ class PredictorORT:
         self.device = device
         self._providers = self._set_providers()
         self._runtime = self._build_runtime()
-        self._input_names = self._runtime.get_inputs()[0].name
+        self._inputs = self._runtime.get_inputs()
 
     @requires_module("onnxruntime")
     def _set_providers(self):
@@ -87,20 +87,22 @@ class PredictorORT:
 
         return image
 
-    def __call__(self, inputs: List[np.ndarray]):
+    def __call__(self, inputs: List[np.ndarray]) -> List[np.ndarray]:
         """
         Args:
             inputs (List[np.ndarray]): a list of images with shape (C, H, W) (in RGB order).
 
         Returns:
-            predictions (Tuple[List[float], List[int], List[float, float]]):
-                stands for scores, labels and boxes respectively.
+            Scores, labels and boxes for each input, or three batched arrays for NCHW graphs.
         """
-        inputs = dict((self._runtime.get_inputs()[i].name, inpt) for i, inpt in enumerate(inputs))
+        if len(self._inputs) == 1 and len(self._inputs[0].shape) == 4 and inputs[0].ndim == 3:
+            # Graphs without preprocessing take one already resized NCHW batch.
+            inputs = [np.stack(inputs)]
+        inputs = {self._inputs[i].name: inpt for i, inpt in enumerate(inputs)}
         predictions = self._runtime.run(output_names=None, input_feed=inputs)
         return predictions
 
-    def predict(self, x: Any, image_loader: Optional[Callable] = None) -> List[Dict[str, np.ndarray]]:
+    def predict(self, x: Any, image_loader: Optional[Callable] = None) -> List[np.ndarray]:
         """
         Predict function for raw data or processed data
 

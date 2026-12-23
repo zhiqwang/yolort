@@ -2,7 +2,6 @@
 from pathlib import Path
 
 import numpy as np
-import pytest
 import torch
 
 from torch import Tensor
@@ -45,7 +44,6 @@ def test_get_dataloader():
     assert isinstance(targets[0]["orig_size"], Tensor)
 
 
-@pytest.mark.skip("Remove Lightning dependency")
 def test_detection_data_module():
     from yolort.data.data_module import DetectionDataModule
 

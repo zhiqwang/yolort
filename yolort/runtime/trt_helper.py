@@ -52,7 +52,7 @@ def export_tensorrt_engine(
         nms_thresh (float): NMS threshold used for postprocessing the detections. Default: 0.45
         version (str): upstream version released by the ultralytics/yolov5, Possible
             values are ["r3.1", "r4.0", "r6.0"]. Default: "r6.0".
-        onnx_path (string, optional): The path to the ONNX graph to load. Default: None
+        onnx_path (string, optional): Graph to write. Defaults to the checkpoint name with .trt.onnx.
         engine_path (string, optional): The path where to serialize the engine to. Default: None
         input_sample (Tensor, optional): Specify the input shape to export ONNX, and the
             default shape for the sample is (1, 3, 640, 640).
@@ -64,6 +64,12 @@ def export_tensorrt_engine(
         workspace (int): Max memory workspace to allow, in Gb. Default: 12
         simplify (bool, optional): Whether to simplify the exported ONNX. Default to False
     """
+
+    checkpoint_path = Path(checkpoint_path)
+    onnx_path = onnx_path or str(checkpoint_path.with_suffix(".trt.onnx"))
+    engine_path = engine_path or str(checkpoint_path.with_suffix(".engine"))
+    if len({checkpoint_path.resolve(), Path(onnx_path).resolve(), Path(engine_path).resolve()}) != 3:
+        raise ValueError("Checkpoint, ONNX and engine paths must be distinct")
 
     if input_sample is None:
         input_sample = torch.rand(1, 3, 640, 640)
@@ -78,11 +84,6 @@ def export_tensorrt_engine(
         nms_thresh=nms_thresh,
         detections_per_img=detections_per_img,
     )
-
-    # Set the path of ONNX and Tensorrt Engine to export
-    checkpoint_path = Path(checkpoint_path)
-    onnx_path = onnx_path or str(checkpoint_path.with_suffix(".onnx"))
-    engine_path = engine_path or str(checkpoint_path.with_suffix(".engine"))
 
     # Save the exported ONNX models.
     yolo_gs.save(onnx_path)

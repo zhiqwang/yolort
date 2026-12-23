@@ -31,11 +31,10 @@ We use GitHub issues to track public bugs. Please ensure your description is cle
 
 ### Install PyTorch and TorchVision
 
+Use Python 3.12 or newer. The [PyTorch installer](https://pytorch.org/get-started/locally/) lists wheels for each platform. For Linux CPU development with Python 3.14, run
+
 ```bash
-conda install pytorch torchvision cudatoolkit=10.2 -c pytorch
-# or with pip (see https://pytorch.org/get-started/locally/)
-# pip install numpy
-# pip install torch torchvision
+python -m pip install torch==2.16.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cpu
 ```
 
 ### Install yolort
@@ -43,7 +42,7 @@ conda install pytorch torchvision cudatoolkit=10.2 -c pytorch
 ```bash
 git clone https://github.com/zhiqwang/yolort.git
 cd yolort
-pip install -e .
+python -m pip install -e . pytest pycocotools onnxruntime onnx-graphsurgeon opencv-python-headless
 ```
 
 ## Development Process
@@ -58,7 +57,7 @@ If you plan to modify the code or documentation, please follow the steps below:
 
 ### Code formatting
 
-Contributions should be compatible with Python 3.X versions and be compliant with PEP8. We have already installed the [pre-commit service](https://github.com/apps/pre-commit-ci) to auto fix the pull requests. If you want to check the codebase locally, please either run
+Contributions should be compatible with Python 3.12 and newer and be compliant with PEP8. We have already installed the [pre-commit service](https://github.com/apps/pre-commit-ci) to auto fix the pull requests. If you want to check the codebase locally, please either run
 
 ```bash
 pre-commit run --all-files

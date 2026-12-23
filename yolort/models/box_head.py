@@ -47,29 +47,11 @@ class YOLOHead(nn.Module):
 
         self.head = head_blocks
 
-    def get_result_from_head(self, features: Tensor, idx: int) -> Tensor:
-        """
-        This is equivalent to self.head[idx](features),
-        but torchscript doesn't support this yet
-        """
-        num_blocks = 0
-        for m in self.head:
-            num_blocks += 1
-        if idx < 0:
-            idx += num_blocks
-        i = 0
-        out = features
-        for module in self.head:
-            if i == idx:
-                out = module(features)
-            i += 1
-        return out
-
     def forward(self, x: List[Tensor]) -> List[Tensor]:
         all_pred_logits = []  # inference output
 
-        for i, features in enumerate(x):
-            pred_logits = self.get_result_from_head(features, i)
+        for layer, features in zip(self.head, x, strict=True):
+            pred_logits = layer(features)
 
             # Permute output from (N, A * K, H, W) to (N, A, H, W, K)
             N, _, H, W = pred_logits.shape

@@ -2,6 +2,7 @@
 
 import logging
 from collections import OrderedDict
+from io import BytesIO
 from pathlib import Path
 from typing import Optional
 
@@ -15,9 +16,7 @@ from yolort.utils import is_module_available, requires_module
 if is_module_available("onnx_graphsurgeon"):
     import onnx_graphsurgeon as gs
 
-if is_module_available("onnxsim"):
-    import onnxsim
-
+from .onnx_utils import simplify_onnx
 from .trt_inference import YOLOTRTInference
 
 logging.basicConfig(level=logging.INFO)
@@ -43,7 +42,6 @@ class YOLOTRTGraphSurgeon:
             values are ["r3.1", "r4.0", "r6.0"]. Default: "r6.0".
         input_sample (Tensor, optional): Specify the input shape to export ONNX, and the
             default shape for the sample is (1, 3, 640, 640).
-        score_thresh (float): Score threshold used for postprocessing the detections.
         enable_dynamic (bool): Whether to specify axes of tensors as dynamic. Default: False.
         device (torch.device): The device to be used for importing ONNX. Default: torch.device("cpu").
         precision (string): The datatype to use for the engine, either 'fp32', 'fp16' or 'int8'.
@@ -75,21 +73,26 @@ class YOLOTRTGraphSurgeon:
             logger.info(f"Loaded saved model from {model_path}")
 
             if input_sample is not None:
-                self.batch_size = input_sample.shape[0]
                 input_sample = input_sample.to(device=device)
-            else:
-                self.batch_size = 1
-            model_path = model_path.with_suffix(".onnx")
-            model.to_onnx(model_path, input_sample=input_sample, enable_dynamic=enable_dynamic)
+            # Never replace an existing ONNX Runtime export beside the checkpoint.
+            with BytesIO() as buffer:
+                model.to_onnx(buffer, input_sample=input_sample, enable_dynamic=enable_dynamic)
+                buffer.seek(0)
+                onnx_model = onnx.load(buffer)
             logger.info("PyTorch2ONNX graph created successfully")
-        # Use YOLOTRTInference to modify an existed ONNX graph.
-        self.graph = gs.import_onnx(onnx.load(model_path))
-        assert self.graph
+        else:
+            onnx_model = onnx.load(model_path)
+        # Simplify standard ONNX operators before introducing TensorRT plugins.
+        if simplify:
+            onnx_model = simplify_onnx(onnx_model)
+        self.graph = gs.import_onnx(onnx_model)
+        if len(self.graph.inputs) != 1 or not self.graph.inputs[0].shape:
+            raise ValueError("Expected a single ONNX input with a batch dimension")
+        self.batch_size = self.graph.inputs[0].shape[0]
 
         # Fold constants via ONNX-GS that PyTorch2ONNX may have missed
         self.graph.fold_constants()
         self.precision = precision
-        self.simplify = simplify
 
     def infer(self):
         """
@@ -132,14 +135,14 @@ class YOLOTRTGraphSurgeon:
             dtype=dtype,
         )
         Attrs = [[5, 9999, 2, 1], [4, 5, 2, 1], [0, 4, 2, 1]]
-        lastNode = [
-            node for node in self.graph.nodes if node.outputs and node.outputs[0] in self.graph.outputs
-        ][0]
-        out_shape = lastNode.outputs[0].shape
+        predictions = self.graph.outputs[0]
+        out_shape = predictions.shape
+        if not out_shape or len(out_shape) != 3 or not isinstance(out_shape[2], int) or out_shape[2] <= 5:
+            raise ValueError("Expected raw YOLO predictions of shape [batch, anchors, 5 + classes]")
         mul_inputs = []
         matmul_inputs = [None, gs.Constant(name="AddMatMul", values=Matrix)]
         for i, attr in enumerate(Attrs):
-            Slice_inp = [lastNode.outputs[0]] + [
+            Slice_inp = [predictions] + [
                 gs.Constant(name=f"AddSlice_{i}_inp_{j}", values=np.array([val]))
                 for j, val in enumerate(attr)
             ]
@@ -156,7 +159,6 @@ class YOLOTRTGraphSurgeon:
         self.graph.layer(name="AddMatMul_0", op="MatMul", inputs=matmul_inputs, outputs=[matmut_output])
         self.graph.outputs = [matmut_output, mut_output]
 
-    @requires_module("onnxsim")
     def save(self, output_path):
         """
         Save the ONNX model to the given location.
@@ -167,12 +169,6 @@ class YOLOTRTGraphSurgeon:
         """
         self.graph.cleanup().toposort()
         model = gs.export_onnx(self.graph)
-        if self.simplify:
-            try:
-                model, check = onnxsim.simplify(model)
-                assert check, "assert check failed, save origin onnx"
-            except Exception as e:
-                logger.info(f"Simplifier failure: {e}")
         onnx.save(model, output_path)
         logger.info(f"Saved ONNX model to {output_path}")
 
@@ -207,7 +203,15 @@ class YOLOTRTGraphSurgeon:
             raise NotImplementedError(f"Currently not supports precision: {self.precision}")
 
         if self.suffix == ".onnx":
-            self._process(dtype_output)
+            if len(self.graph.outputs) == 1:
+                self._process(dtype_output)
+            elif (
+                len(self.graph.outputs) != 2
+                or len(self.graph.outputs[0].shape or []) != 3
+                or self.graph.outputs[0].shape[-1] != 4
+                or len(self.graph.outputs[1].shape or []) != 3
+            ):
+                raise ValueError("Expected raw YOLO predictions or decoded boxes and scores before NMS")
 
         op = "EfficientNMS_TRT"
         attrs = OrderedDict(

@@ -74,9 +74,10 @@ def test_train_with_vanilla_module():
     assert isinstance(out["objectness"], Tensor)
 
 
-@pytest.mark.skip("Remove Lightning dependency")
+@torch.no_grad()
 @pytest.mark.parametrize("version, map5095, map50", [("r4.0", 42.5, 65.3)])
 def test_vanilla_coco_evaluator(version, map5095, map50):
+    pytest.importorskip("pycocotools")
     from yolort.data.coco_eval import COCOEvaluator
 
     # Acquire the images and labels from the coco128 dataset
