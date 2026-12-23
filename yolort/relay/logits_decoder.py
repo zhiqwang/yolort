@@ -45,5 +45,4 @@ class LogitsDecoder(nn.Module):
 
         all_pred_logits = _concat_pred_logits(head_outputs, grids, shifts, strides)
 
-        # Preserve the batch axis in the graph even when tracing with one image.
         return _decode_pred_logits(all_pred_logits)

@@ -1,16 +1,14 @@
 # Copyright (c) 2021, yolort team. All rights reserved.
 
-import warnings
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import torch
-import torchvision
 from torch import nn, Tensor
 from torchvision.io import ImageReadMode, read_image
 from yolort.utils import contains_any_tensor
 
 from . import yolo
-from .transform import _get_shape_onnx, _tracing_int_onnx, YOLOTransform
+from .transform import YOLOTransform
 from .yolo import YOLO
 
 __all__ = ["YOLOv5"]
@@ -26,8 +24,8 @@ class YOLOv5(nn.Module):
 
     The behavior of the model changes depending if it is in training or evaluation mode.
 
-    During training, the model expects both the input tensors, as well as a targets (list of dictionary),
-    containing:
+    During training, pass the images and a list of target dictionaries, one per image.
+
         - boxes (``FloatTensor[N, 4]``): the ground-truth boxes in ``[x1, y1, x2, y2]`` format, with
           ``0 <= x1 < x2 <= W`` and ``0 <= y1 < y2 <= H``.
         - labels (Int64Tensor[N]): the class label for each ground-truth box
@@ -129,77 +127,19 @@ class YOLOv5(nn.Module):
             fill_color=fill_color,
         )
 
-        # used only on torchscript mode
-        self._has_warned = False
-
     def forward(
         self,
         inputs: List[Tensor],
         targets: Optional[List[Dict[str, Tensor]]] = None,
-    ) -> Tuple[Dict[str, Tensor], List[Dict[str, Tensor]]]:
-
-        # get the original image sizes
-        original_image_sizes: List[Tuple[int, int]] = []
-
-        if not self.training:
-            if torchvision._is_tracing():
-                for i in range(len(inputs)):
-                    val = _get_shape_onnx(inputs[i])
-                    original_image_sizes.append((_tracing_int_onnx(val[0]), _tracing_int_onnx(val[1])))
-            else:
-                for img in inputs:
-                    val = img.shape[-2:]
-                    assert len(val) == 2
-                    original_image_sizes.append((val[0], val[1]))
-
-        # Transform the input
+    ) -> Dict[str, Tensor] | List[Dict[str, Tensor]]:
         samples, targets = self.transform(inputs, targets)
-        # Compute the detections
         outputs = self.model(samples.tensors, targets=targets)
-
-        losses = {}
-        detections: List[Dict[str, Tensor]] = []
-
         if self.training:
-            # compute the losses
-            if torch.jit.is_scripting():
-                losses = outputs[0]
-            else:
-                losses = outputs
-        else:
-            # Rescale coordinate
-            if torch.jit.is_scripting():
-                result = outputs[1]
-            else:
-                result = outputs
+            return outputs
 
-            if torchvision._is_tracing():
-                im_shape = _get_shape_onnx(samples.tensors)
-            else:
-                im_shape = torch.tensor(samples.tensors.shape[-2:])
-
-            detections = self.transform.postprocess(
-                result, im_shape, original_image_sizes, samples.image_sizes
-            )
-
-        if torch.jit.is_scripting():
-            if not self._has_warned:
-                warnings.warn("YOLOv5 always returns a (Losses, Detections) tuple in scripting.")
-                self._has_warned = True
-            return losses, detections
-        else:
-            return self.eager_outputs(losses, detections)
-
-    @torch.jit.unused
-    def eager_outputs(
-        self,
-        losses: Dict[str, Tensor],
-        detections: List[Dict[str, Tensor]],
-    ) -> Tuple[Dict[str, Tensor], List[Dict[str, Tensor]]]:
-        if self.training:
-            return losses
-
-        return detections
+        original_sizes = [tuple(image.shape[-2:]) for image in inputs]
+        canvas_size = torch.tensor(samples.tensors.shape[-2:])
+        return self.transform.postprocess(outputs, canvas_size, original_sizes, samples.image_sizes)
 
     @torch.no_grad()
     def predict(self, x: Any, image_loader: Optional[Callable] = None) -> List[Dict[str, Tensor]]:

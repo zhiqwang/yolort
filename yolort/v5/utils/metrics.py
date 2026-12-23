@@ -111,7 +111,7 @@ def compute_ap(recall, precision):
         # 101-point interp (COCO)
         x = np.linspace(0, 1, 101)
         # integrate
-        ap = np.trapz(np.interp(x, mrec, mpre), x)
+        ap = np.trapezoid(np.interp(x, mrec, mpre), x)
     else:  # 'continuous'
         # points where x axis (recall) changes
         i = np.where(mrec[1:] != mrec[:-1])[0]

@@ -75,7 +75,7 @@ def get_parser():
     )
     parser.add_argument("--size_divisible", type=int, help="Padding stride (default: inferred from model).")
     parser.add_argument("--batch_size", default=1, type=int, help="Batch size for pre-processing.")
-    parser.add_argument("--opset", default=11, type=int, help="Opset version for exporing ONNX models")
+    parser.add_argument("--opset", default=18, type=int, help="ONNX opset version (minimum 18)")
     parser.add_argument("--simplify", action="store_true", help="ONNX: simplify model.")
     parser.add_argument("--vanilla", action="store_true", help="Export a vanilla ONNX model.")
 
@@ -92,7 +92,7 @@ def export_onnxruntime(
     nms_thresh: float = 0.45,
     version: str = "r6.0",
     skip_preprocess: bool = False,
-    opset_version: int = 11,
+    opset_version: int = 18,
     batch_size: int = 1,
     vanilla: bool = False,
     simplify: bool = False,

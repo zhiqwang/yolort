@@ -29,7 +29,7 @@ class AnchorGenerator(nn.Module):
             widths = torch.arange(width, dtype=torch.int32, device=device).to(dtype=dtype)
             heights = torch.arange(height, dtype=torch.int32, device=device).to(dtype=dtype)
 
-            shift_y, shift_x = torch.meshgrid(heights, widths)
+            shift_y, shift_x = torch.meshgrid(heights, widths, indexing="ij")
 
             grid = torch.stack((shift_x, shift_y), 2).expand((1, self.num_anchors, height, width, 2))
             grids.append(grid)

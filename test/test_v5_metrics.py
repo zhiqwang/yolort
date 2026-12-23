@@ -142,30 +142,18 @@ class TestWhIou:
 
 
 class TestComputeAp:
-    @pytest.mark.skipif(
-        not hasattr(np, "trapz"),
-        reason="np.trapz removed in NumPy 2.0 (pre-existing compat issue)",
-    )
     def test_perfect_precision_recall(self):
         recall = np.array([0.0, 0.5, 1.0])
         precision = np.array([1.0, 1.0, 1.0])
         ap, _, _ = compute_ap(recall, precision)
         assert ap == pytest.approx(1.0, abs=1e-2)
 
-    @pytest.mark.skipif(
-        not hasattr(np, "trapz"),
-        reason="np.trapz removed in NumPy 2.0 (pre-existing compat issue)",
-    )
     def test_zero_precision(self):
         recall = np.array([0.0, 0.5, 1.0])
         precision = np.array([0.0, 0.0, 0.0])
         ap, _, _ = compute_ap(recall, precision)
         assert ap == pytest.approx(0.0, abs=1e-6)
 
-    @pytest.mark.skipif(
-        not hasattr(np, "trapz"),
-        reason="np.trapz removed in NumPy 2.0 (pre-existing compat issue)",
-    )
     def test_returns_three_values(self):
         recall = np.array([0.0, 0.5, 1.0])
         precision = np.array([1.0, 0.5, 0.0])

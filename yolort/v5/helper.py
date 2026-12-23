@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from numpy._core.multiarray import _reconstruct
 from torch import nn
 
 from .models import common
@@ -50,11 +51,7 @@ def get_yolov5_size(depth_multiple, width_multiple):
 
 
 def _load_checkpoint(path):
-    # PyTorch 2.6+ supports named globals for upstream modules saved as
-    # models.*. Keep the restricted loader and scope the aliases to this load.
-    if not hasattr(torch.serialization, "get_unsafe_globals_in_checkpoint"):
-        return torch.load(path, map_location="cpu")
-
+    # Upstream checkpoints store layer classes under models.*.
     layers = [
         nn.Sequential,
         nn.ModuleList,
@@ -86,7 +83,8 @@ def _load_checkpoint(path):
     ]
     aliases.append((DetectionModel, "models.yolo.Model"))
     # Release checkpoints also contain NumPy arrays in their training metadata.
-    metadata = [np.ndarray, np.dtype, np.core.multiarray._reconstruct]
+    # NumPy 1.x serialized this function under numpy.core instead of numpy._core.
+    metadata = [np.ndarray, np.dtype, _reconstruct, (_reconstruct, "numpy.core.multiarray._reconstruct")]
     metadata.extend(type(np.dtype(dtype)) for dtype in (np.float32, np.float64, np.int64))
     with torch.serialization.safe_globals(layers + aliases + metadata):
         return torch.load(path, map_location="cpu", weights_only=True)

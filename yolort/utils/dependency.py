@@ -4,7 +4,7 @@ import warnings
 from functools import wraps
 from typing import Optional
 
-import pkg_resources as pkg
+from packaging.version import Version
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +22,7 @@ def check_version(
     Adapted from https://github.com/ultralytics/yolov5/blob/c6b4f84/utils/general.py#L293
     """
 
-    current, minimum = (pkg.parse_version(x) for x in (current, minimum))
+    current, minimum = (Version(x) for x in (current, minimum))
     result = (current == minimum) if pinned else (current >= minimum)  # bool
     verbose_info = f"{name}{minimum} required by yolort, but {name}{current} is currently installed"
     if hard:

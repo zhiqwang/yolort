@@ -1,93 +1,14 @@
-import contextlib
-import io
-import os
-import warnings
-
 import pytest
 import torch
 from torch import Tensor
 from yolort import models
-from yolort.models import YOLO, YOLOv5
+from yolort.models import YOLOv5
 from yolort.models.anchor_utils import AnchorGenerator
 from yolort.models.backbone_utils import darknet_pan_backbone
 from yolort.models.box_head import PostProcess, SetCriterion, YOLOHead
 from yolort.models.transformer import darknet_tan_backbone
 from yolort.models.yolo_lite import yolov5_mobilenet_v3_small_fpn
 from yolort.v5 import attempt_download, get_yolov5_size
-
-
-@contextlib.contextmanager
-def freeze_rng_state():
-    rng_state = torch.get_rng_state()
-    if torch.cuda.is_available():
-        cuda_rng_state = torch.cuda.get_rng_state()
-    yield
-    if torch.cuda.is_available():
-        torch.cuda.set_rng_state(cuda_rng_state)
-    torch.set_rng_state(rng_state)
-
-
-def _check_jit_scriptable(nn_module, args, unwrapper=None, skip=False):
-    """
-    Check that a nn.Module's results in TorchScript match eager and that it can be exported
-    https://github.com/pytorch/vision/blob/12fd3a6/test/test_models.py#L90-L141
-    """
-
-    def assert_export_import_module(m, args):
-        """
-        Check that the results of a model are the same after saving and loading
-        """
-
-        def get_export_import_copy(m):
-            """
-            Save and load a TorchScript model
-            """
-            buffer = io.BytesIO()
-            torch.jit.save(m, buffer)
-            buffer.seek(0)
-            imported = torch.jit.load(buffer)
-            return imported
-
-        m_import = get_export_import_copy(m)
-        with freeze_rng_state():
-            results = m(*args)
-        with freeze_rng_state():
-            results_from_imported = m_import(*args)
-        tol = 3e-4
-        try:
-            torch.testing.assert_close(results, results_from_imported, atol=tol, rtol=tol)
-        except ValueError:
-            # custom check for the models that return named tuples:
-            # we compare field by field while ignoring None as assert_close can't handle None
-            for a, b in zip(results, results_from_imported):
-                if a is not None:
-                    torch.testing.assert_close(a, b, atol=tol, rtol=tol)
-
-    TEST_WITH_SLOW = os.getenv("PYTORCH_TEST_WITH_SLOW", "0") == "1"
-    if not TEST_WITH_SLOW or skip:
-        # TorchScript is not enabled, skip these tests
-        msg = (
-            f"The check_jit_scriptable test for {nn_module.__class__.__name__} "
-            "was skipped. This test checks if the module's results in TorchScript "
-            "match eager and that it can be exported. To run these tests make "
-            "sure you set the environment variable PYTORCH_TEST_WITH_SLOW=1 and "
-            "that the test is not manually skipped."
-        )
-        warnings.warn(msg, RuntimeWarning)
-        return None
-
-    sm = torch.jit.script(nn_module)
-
-    with freeze_rng_state():
-        eager_out = nn_module(*args)
-
-    with freeze_rng_state():
-        script_out = sm(*args)
-        if unwrapper:
-            script_out = unwrapper(script_out)
-
-    torch.testing.assert_close(eager_out, script_out, atol=1e-4, rtol=1e-4)
-    assert_export_import_module(sm, args)
 
 
 class TestModel:
@@ -221,8 +142,6 @@ class TestModel:
         for i in range(expected_num_output):
             assert tuple(out[i].shape) == (batch_size, *out_shape[i])
 
-        _check_jit_scriptable(model, (x,))
-
     def _init_test_anchor_generator(self, use_p6=False):
         strides = self._get_strides(use_p6)
         anchor_grids = self._get_anchor_grids(use_p6)
@@ -248,8 +167,6 @@ class TestModel:
             assert tuple(anchors[0][i].shape) == (1, 3, *(expected_anchors_shape[i]), 2)
             assert tuple(anchors[1][i].shape) == (1, 3, *(expected_anchors_shape[i]), 2)
 
-        _check_jit_scriptable(model, (feature_maps,))
-
     def _init_test_yolo_head(self, width_multiple=0.5, use_p6=False):
         in_channels = self._get_in_channels(width_multiple, use_p6)
         strides = self._get_strides(use_p6)
@@ -271,7 +188,6 @@ class TestModel:
         assert head_outputs[0].shape == target_head_outputs[0].shape
         assert head_outputs[1].shape == target_head_outputs[1].shape
         assert head_outputs[2].shape == target_head_outputs[2].shape
-        _check_jit_scriptable(model, (feature_maps,))
 
     def _init_test_postprocessors(self, strides):
         score_thresh = 0.5
@@ -297,7 +213,6 @@ class TestModel:
         assert isinstance(out[0]["boxes"], Tensor)
         assert isinstance(out[0]["labels"], Tensor)
         assert isinstance(out[0]["scores"], Tensor)
-        _check_jit_scriptable(model, (head_outputs, grids, shifts))
 
     def test_criterion(self, use_p6=False):
         N, H, W = 4, 640, 640
@@ -363,24 +278,6 @@ class TestModel:
         assert isinstance(losses["objectness"], Tensor)
 
 
-@pytest.mark.parametrize("arch", ["yolov5s", "yolov5m", "yolov5l", "yolov5ts"])
-def test_torchscript(arch):
-    model = models.__dict__[arch](pretrained=True, size=(320, 320), score_thresh=0.45)
-    model.eval()
-
-    scripted_model = torch.jit.script(model)
-    scripted_model.eval()
-
-    x = [torch.rand(3, 288, 320), torch.rand(3, 300, 256)]
-
-    out = model(x)
-    out_script = scripted_model(x)
-
-    torch.testing.assert_close(out[0]["scores"], out_script[1][0]["scores"], rtol=0, atol=0)
-    torch.testing.assert_close(out[0]["labels"], out_script[1][0]["labels"], rtol=0, atol=0)
-    torch.testing.assert_close(out[0]["boxes"], out_script[1][0]["boxes"], rtol=0, atol=0)
-
-
 @pytest.mark.parametrize(
     "arch, size_divisible, version, upstream_version, hash_prefix",
     [
@@ -425,43 +322,16 @@ def test_load_from_yolov5(arch, size_divisible, version, upstream_version, hash_
     torch.testing.assert_close(out_from_yolov5[0]["boxes"], out[0]["boxes"], rtol=0, atol=0)
 
 
-@pytest.mark.parametrize(
-    "arch, size_divisible, version, upstream_version, hash_prefix",
-    [
-        ("yolov5s", 32, "r4.0", "v4.0", "9ca9a642"),
-        ("yolov5n", 32, "r6.0", "v6.0", "649e089f"),
-        ("yolov5s", 32, "r6.0", "v6.0", "c3b140f3"),
-        ("yolov5n6", 64, "r6.0", "v6.0", "beecbbae"),
-    ],
-)
-def test_load_from_yolov5_torchscript(arch, size_divisible, version, upstream_version, hash_prefix):
-    import cv2
-    from yolort.utils import read_image_to_tensor
-    from yolort.v5 import letterbox
-
-    # Loading and pre-processing the image
-    img_path = "test/assets/zidane.jpg"
-    img_raw = cv2.imread(img_path)
-    img = letterbox(img_raw, new_shape=(640, 640), stride=size_divisible)[0]
-    img = read_image_to_tensor(img)
-
-    base_url = "https://github.com/ultralytics/yolov5/releases/download/"
-    model_url = f"{base_url}/{upstream_version}/{arch}.pt"
-    checkpoint_path = attempt_download(model_url, hash_prefix=hash_prefix)
-
-    score_thresh = 0.25
-
-    model = YOLO.load_from_yolov5(checkpoint_path, score_thresh=score_thresh, version=version)
-    model.eval()
-    scripted_model = torch.jit.script(model)
-    scripted_model.eval()
-
-    out = model(img[None])
-    out_script = scripted_model(img[None])
-
-    torch.testing.assert_close(out[0]["scores"], out_script[1][0]["scores"], rtol=0, atol=0)
-    torch.testing.assert_close(out[0]["labels"], out_script[1][0]["labels"], rtol=0, atol=0)
-    torch.testing.assert_close(out[0]["boxes"], out_script[1][0]["boxes"], rtol=0, atol=0)
+@pytest.mark.parametrize("arch", ["yolov5s", "yolov5m", "yolov5l", "yolov5ts"])
+def test_inference_on_mixed_image_sizes(arch):
+    model = models.__dict__[arch](pretrained=False, size=(128, 128), score_thresh=0.45).eval()
+    images = [torch.rand(3, 96, 128), torch.rand(3, 128, 64)]
+    with torch.no_grad():
+        predictions = model(images)
+    assert len(predictions) == len(images)
+    for prediction in predictions:
+        assert prediction["boxes"].shape == (len(prediction["scores"]), 4)
+        assert prediction["labels"].shape == prediction["scores"].shape
 
 
 def test_yolov5_mobilenet_v3_small_fpn():

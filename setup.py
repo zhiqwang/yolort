@@ -47,7 +47,6 @@ def get_long_description():
     static_url = f"https://raw.githubusercontent.com/zhiqwang/yolort/v{version}"
     description = description.replace("docs/source/_static/", f"{static_url}/docs/source/_static/")
     description = description.replace("notebooks/assets/", f"{static_url}/notebooks/assets/")
-    description = description.replace("_graph_visualize.svg", "_graph_visualize.png")
     return description
 
 
@@ -81,6 +80,7 @@ if __name__ == "__main__":
         url="https://github.com/zhiqwang/yolort",
         license="GPL-3.0",
         packages=find_packages(exclude=["test", "deployment", "notebooks"]),
+        package_data={"yolort.v5": ["data/*.yaml", "data/hyps/*.yaml", "models/*.yaml", "models/hub/*.yaml"]},
         zip_safe=False,
         classifiers=[
             # Operation system
@@ -99,11 +99,9 @@ if __name__ == "__main__":
             "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
             # Specify the Python versions you support here.
             "Programming Language :: Python :: 3",
-            "Programming Language :: Python :: 3.6",
-            "Programming Language :: Python :: 3.7",
-            "Programming Language :: Python :: 3.8",
-            "Programming Language :: Python :: 3.9",
-            "Programming Language :: Python :: 3.10",
+            "Programming Language :: Python :: 3.12",
+            "Programming Language :: Python :: 3.13",
+            "Programming Language :: Python :: 3.14",
         ],
         install_requires=load_requirements(),
         # This field adds keywords for your project which will appear on the
@@ -112,12 +110,12 @@ if __name__ == "__main__":
         # Note that this is a list of additional keywords, separated
         # by commas, to be used to assist searching for the distribution in a
         # larger catalog.
-        keywords="machine-learning, deep-learning, ml, pytorch, YOLO, object-detection, YOLOv5, TorchScript",
+        keywords="machine-learning, deep-learning, ml, pytorch, YOLO, object-detection, YOLOv5, ONNX",
         # Specify which Python versions you support. In contrast to the
         # 'Programming Language' classifiers above, 'pip install' will check this
         # and refuse to install the project if the version does not match. See
         # https://packaging.python.org/guides/distributing-packages-using-setuptools/#python-requires
-        python_requires=">=3.6",
+        python_requires=">=3.12",
         # List additional URLs that are relevant to your project as a dict.
         #
         # This field corresponds to the "Project-URL" metadata fields:

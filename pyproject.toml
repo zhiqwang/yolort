@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
 [tool.usort]
 
 first_party_detection = false
@@ -5,4 +9,4 @@ first_party_detection = false
 [tool.black]
 
 line-length = 110
-target-version = ["py37"]
+target-version = ["py312"]

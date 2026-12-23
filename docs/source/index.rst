@@ -4,14 +4,9 @@ Welcome to yolort's documentation!
 
 **What is yolort?**
 
-``yolort`` focus on making the training and inference of the object detection task
-integrate more seamlessly together. ``yolort`` now adopts the same model
-structure as the official ``YOLOv5``. The significant difference is that we adopt
-the dynamic shape mechanism, and within this, we can embed both pre-processing
-(``letterbox``) and post-processing (``nms``) into the model graph, which
-simplifies the deployment strategy. In this sense, ``yolort`` makes it possible
-to be deployed more friendly on ``LibTorch``, ``ONNX Runtime``, ``TensorRT``, ``TVM``
-and so on.
+Use ``yolort`` to train YOLOv5 detectors in PyTorch and deploy them with
+ONNX Runtime or TensorRT. The ONNX graph can include image resizing,
+letterboxing and non-maximum suppression.
 
 .. _about-the-code:
 
@@ -84,11 +79,9 @@ Use Cases and Solutions
    :titlesonly:
    :caption: Tutorials
 
-   notebooks/inference-pytorch-export-libtorch
    notebooks/comparison-between-yolort-vs-yolov5
    notebooks/how-to-align-with-ultralytics-yolov5
    notebooks/anchor-label-assignment-visualization
-   notebooks/model-graph-visualization
 
 .. toctree::
    :maxdepth: 2

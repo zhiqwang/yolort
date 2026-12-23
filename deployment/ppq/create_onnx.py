@@ -24,34 +24,6 @@ class YOLO(nn.Module):
         return head_outputs
 
 
-class ModelWrapper(torch.nn.Module):
-    """
-    Wrapper class for model with dict/list rvalues.
-    """
-
-    def __init__(self, model: torch.nn.Module) -> None:
-        """
-        Init call.
-        """
-        super().__init__()
-        self.model = model
-
-    def forward(self, input_x):
-        """
-        Wrap forward call.
-        """
-        data = self.model(input_x)
-
-        if isinstance(data, dict):
-            data_named_tuple = namedtuple("ModelEndpoints", sorted(data.keys()))  # type: ignore
-            data = data_named_tuple(**data)  # type: ignore
-
-        elif isinstance(data, list):
-            data = tuple(data)
-
-        return data
-
-
 def make_model(checkpoint_path, version):
 
     model_info = load_from_ultralytics(checkpoint_path, version=version)
@@ -69,7 +41,6 @@ def make_model(checkpoint_path, version):
     model = YOLO(backbone, strides, num_anchors, num_classes)
 
     model.load_state_dict(model_info["state_dict"])
-    model = ModelWrapper(model)
 
     model = model.eval()
 
@@ -84,16 +55,20 @@ def main():
     parser.add_argument(
         "--checkpoint_path", type=str, default="yolov5s.pt", help="The path of checkpoint weights"
     )
-    parser.add_argument("--version", type=str, default="r6.0", help="opset version")
+    parser.add_argument("--version", type=str, default="r6.0", help="YOLOv5 release")
     parser.add_argument("--threshold", type=float, default=0.25, help="threshold")
-    parser.add_argument("--device", type=str, default="cuda", help="opset version")
-    parser.add_argument("--input_size", default=[3, 640, 640], type=int, help="input size")
-    parser.add_argument("--opset_version", type=int, default=11, help="opset version")
+    parser.add_argument("--device", type=str, default="cuda", help="PyTorch device")
+    parser.add_argument(
+        "--input_size", default=[3, 640, 640], type=int, nargs=3, help="channels height width"
+    )
+    parser.add_argument("--opset_version", type=int, default=18, help="opset version")
     parser.add_argument("--onnx_input_name", type=str, default="dummy_input", help="onnx input name")
     parser.add_argument("--onnx_output_name", type=str, default="dummy_output", help="onnx output name")
     parser.add_argument("--onnx_output_path", type=str, default="yolov5.onnx", help="onnx output name")
 
     args = parser.parse_args()
+    if args.opset_version < 18:
+        parser.error("ONNX export requires opset 18 or newer")
 
     print(f"Command Line Args: {args}")
 
@@ -110,8 +85,9 @@ def main():
         model,
         dummy_inputs,
         args.onnx_output_path,
-        args.opset_version,
-        do_constant_folding=False,
+        opset_version=args.opset_version,
+        dynamo=True,
+        external_data=False,
         input_names=[args.onnx_input_name],
         output_names=[args.onnx_output_name],
     )

@@ -9,6 +9,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import requests
 import torch
+from matplotlib.colors import to_rgb
 from PIL import Image
 from torch import Tensor
 from torchvision.ops.boxes import box_convert
@@ -81,12 +82,11 @@ def cv2_imshow(
 
 
 def color_list():
-    # Return first 10 plt colors as (r,g,b)
-    # Refer to <https://stackoverflow.com/questions/51350872/python-from-color-name-to-rgb>
-    def hex2rgb(h):
-        return tuple(int(h[1 + i : 1 + i + 2], 16) for i in (0, 2, 4))
-
-    return [hex2rgb(h) for h in plt.rcParams["axes.prop_cycle"].by_key()["color"]]
+    """Return the Matplotlib color cycle as RGB byte triples."""
+    return [
+        tuple(round(255 * c) for c in to_rgb(color))
+        for color in plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    ]
 
 
 @requires_module("cv2")
@@ -246,7 +246,7 @@ def restore_anchor(anchor, grid_x, grid_y, stride, feature_map_size, image_sizes
     h, w = image_sizes
     anchor_restored = np.stack([grid_y, grid_x], axis=1)
 
-    anchor_restored = anchor_restored / np.array(feature_map_size, np.float)[[3, 2]]
+    anchor_restored = anchor_restored / np.array(feature_map_size, float)[[3, 2]]
     anchor_restored = anchor_restored * np.array([w, h], np.float32)
     anchor_restored = np.concatenate([anchor_restored, anchor], axis=1)
     anchor_restored = box_cxcywh_to_xyxy(anchor_restored)

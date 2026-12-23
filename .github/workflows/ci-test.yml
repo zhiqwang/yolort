@@ -4,159 +4,58 @@ name: CI testing
 
 on:
   push:
-    branches:
-      - main
-      - release/*
+    branches: [main, 'release/*']
   pull_request:
-    branches:
-      - main
-      - release/*
+    branches: [main, 'release/*']
 
 jobs:
-  Regression:
+  tests:
+    name: Python ${{ matrix.python }} / PyTorch ${{ matrix.torch }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - torch: "2.5.1"
-            torchvision: "0.20.1"
-          - torch: "2.8.0"
-            torchvision: "0.23.0"
+          - python: "3.12"
+            torch: "2.12.1"
+            torchvision: "0.27.1"
+          - python: "3.13"
+            torch: "2.14.1"
+            torchvision: "0.29.1"
+          - python: "3.14"
+            torch: "2.16.0"
+            torchvision: "0.29.2"
+            full: true
+    env:
+      OMP_NUM_THREADS: "2"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python }}
           cache: pip
       - name: Install CPU dependencies
         run: |
           python -m pip install torch==${{ matrix.torch }} torchvision==${{ matrix.torchvision }} --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install -r requirements.txt 'numpy<2' 'setuptools<81' 'onnx<1.20' \
-            'opencv-python-headless<4.12' onnxruntime onnx-graphsurgeon pytest \
-            pycocotools requests
-      - name: Run offline training and export regressions
-        env:
-          OMP_NUM_THREADS: "2"
+          python -m pip install -e . opencv-python-headless pycocotools onnxruntime onnx-graphsurgeon pytest pytest-cov flake8
+          python -m pip check
+      - name: Check Python sources
+        if: matrix.full
+        run: python -m flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
+      - name: Run offline regression tests
+        if: ${{ !matrix.full }}
         run: |
           python -m pytest -q test/test_checkpoint.py test/test_models_transform.py \
             test/test_models_utils.py test/test_export_batches.py test/test_trt_export.py test/test_trainer.py \
-            test/test_utils.py::test_get_image_from_url
-
-  Unittest:
-    runs-on: ${{ matrix.image }}
-    strategy:
-      fail-fast: false
-      matrix:
-        image:
-          - ubuntu-latest
-        torch:
-          - PyTorch 1.9.1+cpu
-          - PyTorch 1.10.2+cpu
-          - PyTorch 1.11.0+cpu
-          - PyTorch 1.12.1+cpu
-          - PyTorch 1.13.1+cpu
-        include:
-          - torch: PyTorch 1.9.1+cpu
-            torch_address: torch==1.9.1+cpu torchvision==0.10.1+cpu -f https://download.pytorch.org/whl/torch_stable.html
-            torchvision: release/0.10
-          - torch: PyTorch 1.10.2+cpu
-            torch_address: torch==1.10.2+cpu torchvision==0.11.3+cpu -f https://download.pytorch.org/whl/cpu/torch_stable.html
-            torchvision: release/0.11
-          - torch: PyTorch 1.11.0+cpu
-            torch_address: torch==1.11.0+cpu torchvision==0.12.0+cpu --extra-index-url https://download.pytorch.org/whl/cpu
-            torchvision: release/0.12
-          - torch: PyTorch 1.12.1+cpu
-            torch_address: torch==1.12.1+cpu torchvision==0.13.1+cpu --extra-index-url https://download.pytorch.org/whl/cpu
-            torchvision: release/0.13
-          - torch: PyTorch 1.13.1+cpu
-            torch_address: torch==1.13.1+cpu torchvision==0.14.1+cpu --extra-index-url https://download.pytorch.org/whl/cpu
-            torchvision: release/0.14
-
-    steps:
-      - name: Clone repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.8
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.8"
-          cache: pip
-
-      - name: Upgrade pip
-        run: |
-          # install pip=>20.1 to use "pip cache dir"
-          python -m pip install --user --progress-bar off --upgrade pip
-
-      - name: Install ${{ matrix.torch }}
-        run: |
-          # requirements for PyTorch and torchvision
-          pip install --user --progress-bar off numpy pillow scipy
-          pip install --user --progress-bar off ${{ matrix.torch_address }}
-
-      - name: Install dependencies for developers
-        run: |
-          # requirements for unittest
-          pip install --user --progress-bar off flake8 pytest
-          pip install --user --progress-bar off pytest-cov
-          # Install other dependencies
-          pip install --user --progress-bar off opencv-python
-          pip install --user --progress-bar off 'pycocotools>=2.0.2'
-          pip install --user --progress-bar off onnx
-          pip install --user --progress-bar off onnxruntime
-          pip install --user --progress-bar off requests
-          pip install --user onnx_graphsurgeon
-
-      - name: Lint with flake8
-        run: |
-          # stop the build if there are Python syntax errors or undefined names
-          flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics
-          # exit-zero treats all errors as warnings. The GitHub editor is 127 chars wide
-          flake8 . --count --exit-zero --max-complexity=18 --max-line-length=120 --statistics
-
-      - name: Install yolort
-        run: |
-          pip install -e .
-
-      - name: Test and Generate coverage report
-        run: |
-          PYTORCH_TEST_WITH_SLOW=1 python -m pytest -v --cov=yolort --cov-report=xml
-
+            test/test_utils.py::test_get_image_from_url test/test_image_utils.py test/test_v5_metrics.py
+      - name: Run full suite including pretrained models and COCO evaluation
+        if: matrix.full
+        run: python -m pytest -v --cov=yolort --cov-report=xml
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v3.1.1
+        if: matrix.full
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          file: ./coverage.xml
+          files: ./coverage.xml
           flags: unittests
-          env_vars: OS,PYTHON
-          name: codecov-umbrella
           fail_ci_if_error: true
-          verbose: true
-
-      - name: Build LibTorchVision for ${{ matrix.torch }}
-        run: |
-          export TORCH_PATH=$(dirname $(python -c "import torch; print(torch.__file__)"))
-          cd ..
-          git clone https://github.com/pytorch/vision.git vision
-          cd vision
-          git checkout ${{ matrix.torchvision }}
-          mkdir build && cd build
-          cmake .. -DTorch_DIR=$TORCH_PATH/share/cmake/Torch
-          make -j4
-          sudo make install
-
-      - name: Export torchscript model
-        run: |
-          python test/tracing/trace_model.py
-
-      - name: Test libtorch tracing
-        run: |
-          export TORCH_PATH=$(dirname $(python -c "import torch; print(torch.__file__)"))
-          export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:$TORCH_PATH/lib/
-          cd test/tracing
-          mkdir build && cd build
-          cmake .. -DTorch_DIR=$TORCH_PATH/share/cmake/Torch
-          make
-          mv ../yolov5s.torchscript.pt ./
-          echo ">> Test libtorch tracing"
-          ./test_tracing

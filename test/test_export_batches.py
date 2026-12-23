@@ -34,6 +34,28 @@ def _detector():
     return model.eval()
 
 
+def test_export_preserves_module_modes():
+    model = _detector().train()
+    model.backbone.eval()
+    modes = [module.training for module in model.modules()]
+    buffer = io.BytesIO()
+    export_onnx(buffer, model=model, size=(32, 64))
+    assert [module.training for module in model.modules()] == modes
+
+    # A bare YOLO detector uses its own stride to construct the letterbox.
+    predictor = PredictorORT(buffer.getvalue())
+    image = torch.zeros(3, 31, 64)
+    image[0, 8, 8] = 1.0
+    scores, labels, boxes = predictor.predict([image.numpy()])
+    assert scores.shape == labels.shape == (2,)
+    assert boxes.shape == (2, 4)
+
+
+def test_reject_legacy_opset():
+    with pytest.raises(ValueError, match="opset 18"):
+        export_onnx(io.BytesIO(), model=_detector(), opset_version=17)
+
+
 def test_dynamic_batch_with_nms():
     model = _detector()
     buffer = io.BytesIO()
@@ -97,3 +119,15 @@ def test_dynamic_decoder(tmp_path, config):
         actual = predictor.predict(x[:n].numpy())
         for result, reference in zip(actual, expected):
             np.testing.assert_allclose(result, reference.numpy(), rtol=1e-4, atol=1e-4)
+
+
+def test_vanilla_export(tmp_path):
+    cfg = Path(__file__).resolve().parents[1] / "yolort/v5/models/yolov5n.yaml"
+    path = tmp_path / "model.pt"
+    torch.save({"model": Model(str(cfg), nc=2)}, path)
+    buffer = io.BytesIO()
+    export_onnx(buffer, checkpoint_path=str(path), vanilla=True, score_thresh=1.0)
+    predictor = PredictorORT(buffer.getvalue())
+    for batch in (1, 2):
+        (detections,) = predictor.predict(np.zeros((batch, 3, 640, 640), dtype=np.float32))
+        assert detections.shape == (0, 7)

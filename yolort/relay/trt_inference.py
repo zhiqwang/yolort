@@ -4,11 +4,13 @@ from io import BytesIO
 from pathlib import Path
 from typing import Optional, Tuple, Union
 
+import onnx
 import torch
 from torch import nn, Tensor
 from yolort.models import YOLO
 
 from .logits_decoder import LogitsDecoder
+from .onnx_utils import export_graph
 
 __all__ = ["YOLOTRTInference"]
 
@@ -47,7 +49,7 @@ class YOLOTRTInference(nn.Module):
         self,
         file_path: Union[str, Path, BytesIO],
         input_sample: Optional[Tensor] = None,
-        opset_version: int = 11,
+        opset_version: int = 18,
         enable_dynamic: bool = True,
         **kwargs,
     ):
@@ -56,35 +58,16 @@ class YOLOTRTInference(nn.Module):
 
         Args:
             file_path (Union[str, Path, BytesIO]): ONNX output path or buffer.
-            input_sample (Tensor, Optional): An input for tracing. Default: None.
-            opset_version (int): Opset version we export the model to the onnx submodule. Default: 11.
+            input_sample (Tensor, Optional): A sample input for export. Default: None.
+            opset_version (int): Opset version we export the model to the onnx submodule. Default: 18.
             enable_dynamic (bool): Whether to specify axes of tensors as dynamic. Default: True.
             **kwargs: Will be passed to torch.onnx.export function.
         """
-        if input_sample is None:
-            input_sample = torch.rand(1, 3, 640, 640).to(next(self.parameters()).device)
+        if input_sample is None and not enable_dynamic:
+            input_sample = next(self.parameters()).new_zeros((1, 3, 640, 640))
 
-        dynamic_axes = (
-            {
-                "images": {0: "batch", 2: "height", 3: "width"},
-                "boxes": {0: "batch", 1: "num_objects"},
-                "scores": {0: "batch", 1: "num_objects"},
-            }
-            if enable_dynamic
-            else None
+        stride = max(self.model.anchor_generator.strides) if enable_dynamic else None
+        graph = export_graph(
+            self.model, ["boxes", "scores"], opset_version, sample=input_sample, stride=stride, **kwargs
         )
-
-        input_names = ["images"]
-        output_names = ["boxes", "scores"]
-
-        torch.onnx.export(
-            self.model,
-            input_sample,
-            file_path,
-            do_constant_folding=True,
-            opset_version=opset_version,
-            input_names=input_names,
-            output_names=output_names,
-            dynamic_axes=dynamic_axes,
-            **kwargs,
-        )
+        onnx.save(graph, file_path)

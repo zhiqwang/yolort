@@ -38,11 +38,8 @@ def test_yolo_transform_no_targets():
     assert targets.shape == (0, 6)
 
 
-@pytest.mark.parametrize("scripted", [False, True])
-def test_letterbox_targets_follow_pixels(scripted):
+def test_letterbox_targets_follow_pixels():
     transform = YOLOTransform(320, 640)
-    if scripted:
-        transform = torch.jit.script(transform)
     sizes = [(320, 640), (640, 320), (640, 640)]
     images = [torch.ones(3, h, w) for h, w in sizes]
     targets = [{"boxes": torch.tensor([[0.0, 0.0, w, h]]), "labels": torch.tensor([1])} for h, w in sizes]

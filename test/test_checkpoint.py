@@ -58,9 +58,9 @@ def test_local_checkpoint(tmp_path, config, stride):
     images = [torch.rand(3, 96, 128)]
     with torch.no_grad():
         result = model(images)
-        scripted = torch.jit.script(model)(images)[1]
     assert len(result) == 1
-    torch.testing.assert_close(result, scripted)
+    assert set(result[0]) == {"boxes", "scores", "labels"}
+    assert result[0]["boxes"].shape == (len(result[0]["scores"]), 4)
 
     custom = YOLOv5.load_from_yolov5(str(checkpoint), size_divisible=128)
     assert custom.transform.size_divisible == 128

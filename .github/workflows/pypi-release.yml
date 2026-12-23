@@ -15,19 +15,22 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
       - name: Set up Python
-        uses: actions/setup-python@v4.5.0
+        uses: actions/setup-python@v7
         with:
-          python-version: 3.8
+          python-version: "3.14"
 
       - name: Install dependencies
         run: |
-          python -m pip install --user --upgrade setuptools wheel
+          python -m pip install build
 
       - name: Build package
         run: |
-          BUILD_VERSION=${GITHUB_REF:11} python setup.py sdist bdist_wheel
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            export BUILD_VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          python -m build
           ls -lh dist/
 
       # We do this, since failures on test.pypi aren't that bad
